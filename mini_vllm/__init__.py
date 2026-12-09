@@ -1,10 +1,10 @@
 from .engine import Engine
 
 
-def load_model(model_dir, *, backend=None):
+def load_model(model_dir, *, backend=None, device=None, trust_local_tokenizer=False):
     """Load a local checkpoint, or use an injected backend for offline tests."""
     if backend is None:
         from .transformers_backend import TransformersBackend
 
-        backend = TransformersBackend(model_dir)
+        backend = TransformersBackend(model_dir, device=device, trust_local_tokenizer=trust_local_tokenizer)
     return Engine(backend)

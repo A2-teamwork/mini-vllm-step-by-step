@@ -3,13 +3,18 @@ import transformers
 
 
 class TransformersBackend:
-    def __init__(self, model_dir):
+    def __init__(self, model_dir, *, device=None, trust_local_tokenizer=False):
         options = {"local_files_only": True}
         config = transformers.AutoConfig.from_pretrained(model_dir, **options)
         model_class = getattr(transformers, config.architectures[0])
-        self.model = model_class.from_pretrained(model_dir, config=config, dtype="auto", **options)
+        self.tokenizer = transformers.AutoTokenizer.from_pretrained(
+            model_dir, trust_remote_code=trust_local_tokenizer, **options
+        )
+        placement = {} if device is None else {"device_map": {"": device}}
+        self.model = model_class.from_pretrained(
+            model_dir, config=config, dtype="auto", **placement, **options
+        )
         self.model.eval()
-        self.tokenizer = transformers.AutoTokenizer.from_pretrained(model_dir, **options)
         eos = self.model.generation_config.eos_token_id
         if eos is None:
             eos = self.tokenizer.eos_token_id
