@@ -1,0 +1,32 @@
+import torch
+import transformers
+
+
+class TransformersBackend:
+    def __init__(self, model_dir):
+        options = {"local_files_only": True}
+        config = transformers.AutoConfig.from_pretrained(model_dir, **options)
+        model_class = getattr(transformers, config.architectures[0])
+        self.model = model_class.from_pretrained(model_dir, config=config, dtype="auto", **options)
+        self.model.eval()
+        self.tokenizer = transformers.AutoTokenizer.from_pretrained(model_dir, **options)
+        eos = self.model.generation_config.eos_token_id
+        if eos is None:
+            eos = self.tokenizer.eos_token_id
+        self.eos_ids = set(eos if isinstance(eos, list) else [eos])
+
+    def encode(self, prompt):
+        encoded = self.tokenizer(prompt, return_attention_mask=True)
+        return encoded.input_ids, encoded.attention_mask
+
+    @torch.inference_mode()
+    def forward(self, input_ids, attention_mask):
+        device = self.model.device
+        return self.model(
+            input_ids=torch.tensor(input_ids, device=device),
+            attention_mask=torch.tensor(attention_mask, device=device),
+            use_cache=False,
+        ).logits
+
+    def decode(self, new_ids):
+        return self.tokenizer.decode(new_ids, skip_special_tokens=True)
