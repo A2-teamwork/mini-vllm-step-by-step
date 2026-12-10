@@ -1,8 +1,22 @@
-# v0.1.0 开发教程 · 从一次 forward 到完整的文本生成
+# v0.1.0 · 单请求生成引擎的架构与数据流
 
 假设调用方写下 `engine.generate("山水", 8)`。模型只会给出词表中每个候选 token 的分数。谁把文字变成模型输入？谁决定取哪个 token？为什么有时只调用两次模型就返回？本课用一个能手算的六词词表实现这次调用，再用相同的引擎解释 Qwen3.6-35B-A3B 在 H20 上的八步轨迹。
 
-阅读基线是验收提交 `1141268`。可以先在 CPU 上完成第 1 至 4 节，最后再看真实权重。机房登录、虚拟环境、国内镜像和选卡的逐条命令见[测试环境教程](04-test-environment.md)。
+## 模块怎样连接
+
+```mermaid
+flowchart LR
+    User["调用方"] -->|load_model| Factory["模型入口"]
+    Factory -->|构造并返回| Engine["Engine"]
+    Factory -->|默认创建| Backend["TransformersBackend"]
+    User -->|generate| Engine
+    Engine -->|持有 backend| Backend
+    Backend -->|encode / decode| Tok["tokenizer"]
+    Backend -->|forward| Model["模型实例"]
+    Engine -->|每次请求创建| Trace["_Trace"]
+```
+
+加载时，入口把一个后端交给 Engine，后端持有权重和 tokenizer。请求到来后，Engine 创建局部 prefix、mask 和 _Trace；请求结束后，下次调用仍可复用原来的模型。例子里的 ScriptedBackend 可以占据图中后端的位置，它提供相同的方法和 EOS 集合。这个边界使得换词表和模型时，前缀更新与停止规则仍由同一段代码执行。
 
 ## 1. 先确定一次 forward 能回答什么
 
@@ -26,9 +40,28 @@ $$
 | [确定性后端与单元测试](../../../tests/unit/test_generate.py) | 按脚本生成各位置的分数，记录实际收到的 IDs 和 mask | 可以指定第一步即 EOS、首末位置答案不同等条件，直接检验循环中的具体分支 |
 | [单卡对照 · compare_single](../../../experiments/compare_single.py) | 让同一模型分别走手写循环和库 generate，核对新增 IDs、输入边界与显存 | 库的生成接口在此担当参考端。两端共享权重，参考端自己维护生成状态，可以发现追加、切片和停止条件的差异 |
 
-沿真实请求读代码时，从 `load_model` 进入后端构造函数。它用 `AutoConfig` 解析本地配置，按 `architectures[0]` 查找模型类，从同一目录读取 tokenizer 和权重。这里采用 Hugging Face Transformers 是本项目的实现选择。它提供该快照所需的模型前向计算和可独立调用的参考生成接口。实际的兼容性证据是 103 的系统环境在 `qwen3_5_moe` 配置解析处失败，项目虚拟环境中的 5.3.0 成功识别并运行 `Qwen3_5MoeForConditionalGeneration`。[预检记录](03-qwen36-preflight.md) · [已验证的直接依赖](../../../requirements.txt)
+沿真实请求读代码时，从 `load_model` 进入后端构造函数。它用 `AutoConfig` 解析本地配置，按 `architectures[0]` 查找模型类，从同一目录读取 tokenizer 和权重。这里采用 Hugging Face Transformers 是本项目的实现选择。它提供该快照所需的模型前向计算和可独立调用的参考生成接口。以 Qwen3.6-35B-A3B 为例，配置指向 Qwen3_5MoeForConditionalGeneration。[快照与加载过程](03-qwen36-preflight.md)
 
 ## 3. 手写循环，每一步只改本请求的状态
+
+```mermaid
+sequenceDiagram
+    participant U as 调用方
+    participant E as Engine
+    participant B as ScriptedBackend
+    U->>E: generate("山水", 8)
+    E->>B: encode("山水")
+    B-->>E: 前缀 1,2 和两个有效位
+    E->>B: forward(两位置前缀与 mask)
+    B-->>E: logits 形状 1 × 2 × 6
+    E->>E: 末位置 argmax 得 3，追加 ID 和有效位
+    E->>B: forward(三位置前缀与 mask)
+    B-->>E: logits 形状 1 × 3 × 6
+    E->>E: 追加 ID 4，命中 EOS
+    E->>B: decode(新增 IDs 3,4)
+    B-->>E: 清
+    E-->>U: 清
+```
 
 从 `Engine.generate` 开始跟。它先执行 `input_ids, attention_mask = backend.encode(prompt)`。内部循环复制两份列表，检查输入非空、mask 等长且全为 1。这里的 mask 表示哪些输入位置有效，模型内部另外处理位置间的因果约束。复制初始值也使对照实验能够从相同的 prompt 独立启动两次。
 
@@ -79,22 +112,11 @@ python -B -m unittest discover -s tests/unit -v
 
 不使用 cache 时，每一轮只依赖已知的前缀和 mask，失败可以从一行输入独立重放。代价可以直接数出来。长度为 6 的 prompt 连续生成 8 步，forward 的输入长度依次为 6 至 13，合计处理 76 个位置。若后续实现支持缓存并能逐 token 更新，则首次处理 6 个位置，后 7 次各输入 1 个，共输入 13 个位置。这个算式只统计送入 forward 的位置数，实际耗时还受模型算子、访存和调度影响。本版采用 `use_cache=False` 建立正确性基线，后续版本可以沿同一条请求验证增量计算。
 
-模型对象在后端初始化时调用 `eval()`，使受训练模式影响的层进入评估模式。forward 使用 `torch.inference_mode()`，省去训练所需的自动微分记录。设备实测采用 `cuda:0` 和原生精度，目的在于固定对照条件。两端共用同一模型实现，因此相等的 IDs 能验证本例的生成逻辑，模型权重和底层算子的独立正确性仍需其他证据。
+模型对象在后端初始化时调用 `eval()`，使受训练模式影响的层进入评估模式。forward 使用 `torch.inference_mode()`，省去训练所需的自动微分记录。这两项设置分别控制层的运行方式与 PyTorch 的梯度记录。
 
 ## 6. 把六词例子换成真实模型
 
-对照脚本将 `The first eight prime numbers are` 编码一次，得到初始 IDs `[760,1118,7810,9944,4947,513]` 和六个有效位。在同一 H20、同一模型实例上，先用参考端试跑，确认该输入可连续生成八步。正式对照分别运行上限 1 与 8，两个生成端都关闭缓存和采样，并使用同一组 EOS 与 pad。手写端从初始 IDs 的副本开始，参考端从相同初始值创建自己的张量，因此后续状态是各自推导出来的。
-
-| 核对点 | 真机记录 | 可以发现什么 |
-|---|---|---|
-| 第一次 forward | logits 为 BF16，形状 `[1,6,248320]` | 检查批次、前缀和词表轴是否与循环约定一致 |
-| 上限 1 | 两端均生成 `[220]`，均按长度停止 | 独立检查第一步选词和参考输出去除 prompt 后的边界 |
-| 上限 8 | 两端均生成 `[220,17,11,220,18,11,220,20]` | 核对第一次选择传回模型后，后七次的轨迹是否持续一致 |
-| 第八次 forward | 两端前缀均为 `[760,1118,7810,9944,4947,513,220,17,11,220,18,11,220]`，mask 含 13 个 1 | 第八个输出 ID 20 要在这次 forward 之后才产生 |
-
-`observe` 把 pre-hook 挂在模型对象上，在真正进入 forward 时记录两端各自的 IDs 和 mask。`check_rows` 要求第 $t$ 步输入等于 prompt 加上本端前 $t-1$ 个输出。参考端返回的完整序列先按初始长度切片，再与手写端逐 ID 比较。若首次分歧发生在第 2 步，先检查双方第 2 次输入是否相同。输入不同可沿第 1 步选词和追加过程回查，输入相同则检查 logits 选取、配置与停止条件。这比只比较最后显示的字符串更容易定位问题。[对照脚本](../../../experiments/compare_single.py)
-
-该版本实测的 1026 个参数张量全部以 BF16 放在同一张卡，另有 3 个 FP32 buffer。原精度快照张量约 66.97 GiB，这一输入八步对照的 PyTorch 峰值 allocated 为 70,904,138,752 字节。前者来自分片索引，后者是实测运行中的分配器统计，两者的计算口径不同。环境安装、显存各阶段数据和可复现命令见[第四课](04-test-environment.md)。
+同一套接口可以处理更大的词表。Qwen3.6-35B-A3B 将 `The first eight prime numbers are` 编码为 `[760,1118,7810,9944,4947,513]`。第一次 forward 有六个输入位置，词表分数的形状为 `[1,6,248320]`。循环取末位置，得到 ID 220；第二次输入于是为 `[760,1118,7810,9944,4947,513,220]`，mask 增至七位。到第八次调用时，输入已包含前七个新增 ID，长度为十三。这和“山水”例子共用一次追加操作，差别只在后端如何取得下一张分数表。[后端的接口](02-real-model.md)
 
 ## 7. 与 vLLM 源码对读
 

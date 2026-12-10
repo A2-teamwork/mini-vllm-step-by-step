@@ -1,28 +1,20 @@
-# 第三课 · 在 103 上复核 Qwen3.6 的单卡运行条件
+# 从模型快照构造后端
 
-本轮沿用第二课的对照入口（实现 commit `d2cd3cf`，工作树基线 `285acb7`）。2026-12-10 验收对象已切换为 Qwen3.6-35B-A3B。复测从读权重索引、编码同一个短输入开始，再检查模型类和单卡余量。
+调用 `load_model(model_dir)` 时，模型目录同时提供配置、词表、权重和生成参数。它们各有消费者。以 Qwen3.6-35B-A3B 为例，同一个目录如何变成可执行的后端，可以沿下面四条连接阅读。[模型入口](../../../mini_vllm/__init__.py) · [后端构造函数](../../../mini_vllm/transformers_backend.py)
 
-| 103 上的观测 | 实测值 |
-|---|---|
-| 权重 | 索引引用的 26 个分片均存在，文件合计 71,903,776,776 字节，张量数据 71,903,645,408 字节（66.97 GiB） |
-| 快照 SHA-256 | 权重索引 `41b9356101ebf8e7519e150dc811f80c4226e727301fbb032b890f006ed0be83`，tokenizer.json `5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42` |
-| 配置 | `qwen3_5_moe`，目标类 `Qwen3_5MoeForConditionalGeneration`，文本 BF16，40 层，宽度 2048，16 个注意力头、2 个 KV 头，上下文 262144，RoPE theta 10000000 |
-| 离线环境 | Python 3.10.12，PyTorch 2.9.1，Transformers 4.57.6，tokenizers 0.22.1，accelerate 1.14.0 |
-| 设备 | 8 张 H20，每张总显存 97871 MiB。两次查询均显示每张卡有计算进程，包含瞬时利用率为 0% 的卡 |
+| 快照内容 | 谁读取 | 最终影响哪个步骤 |
+|---|---|---|
+| 模型配置 | AutoConfig 解析配置，后端按 architectures[0] 取模型类 | 该快照声明 Qwen3_5MoeForConditionalGeneration，实例决定 forward 的实现 |
+| tokenizer 配置与词表 | AutoTokenizer 构造 tokenizer | encode 和 decode 共享同一套文本与 ID 的映射 |
+| 权重索引与分片 | 模型类的 from_pretrained 加载权重 | dtype="auto" 按快照加载，传入 device 时用 device_map 放置整个模型 |
+| generation_config 的 EOS | 后端读取模型的 generation_config.eos_token_id，缺省时读取 tokenizer 的 EOS | 后端将结束符整理成集合，Engine 可以识别多个终止 ID |
 
-普通文本 `The first eight prime numbers are` 经过快照的 Qwen2TokenizerFast 得到 `[760,1118,7810,9944,4947,513]`，mask 为六个 1。tokenizer 的 EOS 为 248046，文本配置 EOS 为 248044，生成配置包含这两个 EOS，pad 为 248044。离线 AutoConfig 在识别 `qwen3_5_moe` 时抛出 ValueError。此次在模型加载前结束。设备放置、峰值显存、生成 IDs、逐步 mask 及候选输入能否生成满八步均待测。
+## 配置如何改变一次请求
 
-## 从仓库根目录重试
+文本 `The first eight prime numbers are` 在这个词表中编码为 `[760,1118,7810,9944,4947,513]`。第一次 forward 有六个有效位置，输出形状为 [1,6,248320]。最后一维是模型词表，选中的整数 ID 只有交回同一 tokenizer 才有对应的文本含义。换一套词表，即使 prompt 看起来相同，输入 ID 和解码结果也可能改变。
 
-在支持上述架构的环境先确认离线配置能够解析，再复查获准使用的 GPU。以下前两项为本次已执行的预检的复现命令，最后一步为待测的 GPU 必验项。
+这个快照的生成配置给出两个 EOS：248046 和 248044。若某一步选出其中之一，Engine 会先把该 ID 加入新增序列，再结束循环。解码时传入 skip_special_tokens=True，于是调试轨迹保留停止依据，而面向调用方的文本只显示续写内容。
 
-```bash
-export HF_HUB_OFFLINE=1
-export MODEL_DIR=/path/to/local/Qwen3.6-35B-A3B
-python -c 'import os; from transformers import AutoConfig; print(AutoConfig.from_pretrained(os.environ["MODEL_DIR"], local_files_only=True).architectures)'
-nvidia-smi --query-gpu=uuid,memory.free,utilization.gpu --format=csv
-nvidia-smi --query-compute-apps=gpu_uuid,pid --format=csv
-CUDA_VISIBLE_DEVICES="$ALLOCATED_GPU_UUID" python -m experiments.compare_single --model-dir "$MODEL_DIR"
-```
+## 模型和请求各自活多久
 
-预期两端在同一模型实例上分别生成 1 和 8 个新增 ID，每个 ID 精确相等。对这个输入，第八次 forward 的 IDs 和 mask 应均为 `[1,13]`。练习时可改动 prompt，检查第八次长度是否随初始长度 L 变为 L+7。完整 CPU 回归命令为 `python -B -m unittest discover -s tests/unit -v`，本次实测收集 3，通过 3，失败 0，跳过 0。
+后端创建模型后调用 eval()，其 forward 使用 inference_mode()。同一个模型实例可以反复接受前缀。请求的 token 和 mask 由 Engine 在每次调用中单独创建；本版每步重算完整前缀。对长度为 L 的 prompt，第八次 forward 读取 L+7 个位置，包括 prompt 和前七次选出的 ID。[生成引擎的设计依据](05-generation-engine.md)
