@@ -1,26 +1,39 @@
 # v0.2.0 · 在第一次 forward 前检查请求预算
 
-假设服务窗口只有四个 token。输入“山水山”编码为三个 ID，还能请求一个新增 token。若它恰好是 EOS，最终的停止原因是什么？要回答这个问题，需要区分请求的准入时刻和生成后的停止时刻。
+上一课里，`engine.generate("山水", 8)` 已经能完成一次续写。tokenizer 把“山水”编码为 `[1,2]`，引擎做两次完整前缀 forward，依次选出“清”和 EOS，最后只解码新增 IDs，返回“清”。参数 8 给出了循环最多可以走多少步。现在给同一个服务加上**总共四个 token** 的窗口，它还能接下这个请求吗？[上一课的架构与调用链](../v0.1.0/05-generation-engine.md) · [“山水”的六词词表](../v0.1.0/01-single-request.md)
 
-## 基线复核
+## 同一个请求，两版分别怎样执行
 
-开发前 `refs/heads/v0.1.0` 和 `refs/heads/main` 均指向 `626fc673cb1f5e75fc180d8c11088e089f3efa15`。两者的 `mini_vllm/` 和 `tests/` 无差异，祖先检查通过。项目从本地 main 的这个提交建立 `V0.2.0`，本课实现与 UT 为 `c3911cf`。
+把编码后的输入长度记为 P，请求的新增上限记为 M，服务窗口记为 C。继续用上一课的脚本 `[3,4]`，让模型先选“清”，再选 EOS。下面两行只改一个参数。
 
-上一版 `Engine.generate` 编码一次，调用 `_generate_ids`，最后只解码新增 IDs。基线实跑中，合法输入配零上限得到空串、空轨迹、`length` 和零次 forward。原有三个 UT 分别覆盖末位置选词和新增文本、首步 EOS、连续八次完整前缀及 mask。循环已在追加 token 后检查 EOS，因此我们沿用这个顺序，为窗口恰满和 EOS 与长度同时到达增加断言。[生成循环](../../../mini_vllm/engine.py) · [历史 UT](../../../tests/unit/test_generate.py)
+| 调用 | v0.1.0 的执行路径 | v0.2.0 设置 C=4 后的执行路径 |
+|---|---|---|
+| `generate("山水", 8)` | 从两个输入 ID 开始生成，第二步遇 EOS，返回“清” | 预算为 2+8=10，超过 4，抛出 ValueError，forward 零次 |
+| `generate("山水", 2)` | 第二步追加 EOS，返回“清” | 预算为 2+2=4，进入原循环。两次 forward，新增 IDs 为 [3,4]，原因为 eos |
 
-## 请求与模型在哪里相遇
+旧循环在每步生成后才知道是否遇到 EOS。上例恰好提前结束；换一个持续输出普通 token 的后端，生成第三个 token 时，总长度就会从 4 变成 5。上一版只检查本次生成的步数，无法兑现四个位置的服务约定。v0.2.0 把判断放到编码之后、第一次 forward 之前：此时已知实际 P 和请求的 M，足以判定整份预算能否容纳。被接纳的请求即使走满 M 步也能留在窗口内，超额请求则在消耗模型计算前得到明确错误。
+
+**代价有两部分。** Engine 在加载时保存一个窗口整数 C。每个请求新增的类型判断、取列表长度、加法和比较都是常数级操作；tokenizer 编码、列表复制与 mask 检查在上一版就已执行，超额请求仍要承担这些前置成本。策略上，引擎按调用方申请的最大额度准入，因此第一行即使实际两步就能结束，仍会被拒绝。调用方可以显式把 M 调整为剩余额度 C−P，正如第二行所示。这里的预算只是长度检查，不会据此分配 M 个位置的显存。
+
+## 新检查插在原调用链的哪一处
 
 ```mermaid
 flowchart TD
-    A["文本模型配置 max_position_embeddings"] --> B["Engine 确定服务窗口 C"]
-    S["可选的服务上限 max_model_len"] --> B
-    T["tokenizer 编码 prompt"] --> P["实际 IDs 和 mask"]
-    P --> G{"输入与预算是否合法？"}
-    B --> G
-    M["请求上限 M"] --> G
-    G -->|否| E["ValueError，零次 forward"]
-    G -->|是| L["执行至多 M 次完整前缀 forward"]
-    L --> R["trace 保存新增 IDs 与停止原因"]
+    U["v0.1.0 · Engine.generate(prompt, M)"] --> T["backend.encode：得到 IDs 和 mask"]
+    T --> G{"v0.2.0 · Engine 校验 M 和 P+M ≤ C"}
+    B["v0.2.0 · 加载时从文本配置和服务上限确定 C"] --> G
+    G -->|超额或参数非法| E["ValueError，零次 forward"]
+    G -->|合法| L{"v0.1.0 · 还有生成额度？"}
+    L -->|有| F["backend.forward：完整前缀 → logits"]
+    F --> A["Engine：末位置 argmax，追加 ID 和有效位"]
+    A --> H{"命中 EOS？"}
+    H -->|否| L
+    H -->|是| R["trace：停止原因为 eos"]
+    L -->|无| Z["trace：停止原因为 length"]
+    R --> D["backend.decode：仅解码新增 IDs"]
+    Z --> D
+    classDef added fill:#fff1c2,stroke:#8a6100,color:#292000
+    class B,G,E added
 ```
 
 `TransformersBackend` 从实际模型的 `config.get_text_config().max_position_embeddings` 读取文本上限。默认取该上限作为 C；调用 `load_model(..., max_model_len=4)` 可以缩小服务窗口。超过模型上限的服务配置会抛出 ValueError。自定义后端可以提供正整数属性 `max_model_len`，也可以在构造引擎时显式传入服务窗口。[加载入口](../../../mini_vllm/__init__.py) · [模型后端](../../../mini_vllm/transformers_backend.py)
@@ -44,6 +57,8 @@ P 取编码后的 `len(input_ids)`，自动加入的特殊 token 也占一个位
 在上游 vLLM 的只读提交 `13148496dec601c2ccecb732ce9cc3c073c3e440` 中，`vllm/v1/core/sched/scheduler.py::_update_request_with_output` 逐个调用 `request.append_output_token_ids`，随后调用 `vllm/v1/core/sched/utils.py::check_stop`。后者先检查 EOS 与停止 token，再检查总长度和已生成数量，将结果写入 request.status。本课的对应状态在单次调用的 trace 中。P + M 的严格准入是本项目的服务策略。
 
 ## 复现
+
+**基线复核。** 开发前 `refs/heads/v0.1.0` 与本地 `refs/heads/main` 同为 `626fc673cb1f5e75fc180d8c11088e089f3efa15`，引擎和 UT 无差异。`V0.2.0` 从该提交建立，实现与 UT 为 `c3911cf`。基线已支持合法零生成、追加后遇 EOS 停止和长度停止；本版为预算拒绝、窗口恰满和最后一步 EOS 补上断言。[生成循环](../../../mini_vllm/engine.py) · [历史 UT](../../../tests/unit/test_generate.py)
 
 从仓库根目录运行。CPU 假后端只需要 NumPy；单卡虚拟环境的直接依赖由 requirements.txt 固定，安装命令为 `python -m pip install -r requirements.txt`。[环境准备](../v0.1.0/04-test-environment.md) · [新增 UT](../../../tests/unit/test_request_budget.py)
 
