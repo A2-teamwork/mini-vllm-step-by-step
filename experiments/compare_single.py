@@ -65,7 +65,7 @@ def reference(model, ids, mask, config):
     return model.generate(
         input_ids=torch.tensor([ids], device=model.device),
         attention_mask=torch.tensor([mask], device=model.device),
-        generation_config=config, use_model_defaults=False,
+        generation_config=config,
     )[0, len(ids):].tolist()
 
 
@@ -129,6 +129,7 @@ def run(args):
         record(logits_shape=list(logits.shape), logits_dtype=str(logits.dtype))
         del logits
     config = GenerationConfig(do_sample=False, num_beams=1, use_cache=False,
+                              temperature=1.0, top_p=1.0, top_k=0,
                               eos_token_id=sorted(backend.eos_ids),
                               pad_token_id=model.generation_config.pad_token_id,
                               bos_token_id=model.generation_config.bos_token_id,
