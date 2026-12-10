@@ -6,6 +6,7 @@ from mini_vllm import load_model
 
 
 class ScriptedBackend:
+    max_model_len = 32
     vocab = ["?", "山", "水", "清", "<eos>", "<end>"]
     eos_ids = {4, 5}
 

@@ -114,16 +114,20 @@ def run(args):
     if errors:
         raise RuntimeError("\n".join(errors))
     with stage("load"):
-        engine = load_model(path, device="cuda:0", trust_local_tokenizer=args.trust_local_tokenizer)
+        engine = load_model(path, device="cuda:0", trust_local_tokenizer=args.trust_local_tokenizer,
+                            max_model_len=args.max_model_len)
     backend = engine.backend
     model = backend.model
-    record(model=type(model).__name__, tokenizer=type(backend.tokenizer).__name__)
+    record(model=type(model).__name__, tokenizer=type(backend.tokenizer).__name__,
+           model_window=backend.max_model_len, service_window=engine.max_model_len)
     for name, tensors in [("parameters", model.parameters()), ("buffers", model.buffers())]:
         counts = Counter((str(t.device), str(t.dtype)) for t in tensors)
         record(group=name, placement={str(key): n for key, n in counts.items()})
         assert all(device == "cuda:0" for device, dtype in counts), counts
     ids, mask = backend.encode(args.prompt)
     record(prompt=args.prompt, input_ids=ids, attention_mask=mask)
+    if len(ids) + 8 > engine.max_model_len:
+        raise ValueError("the comparison needs room for the prompt and eight generated tokens")
     with stage("forward"):
         logits = backend.forward([ids], [mask])
         record(logits_shape=list(logits.shape), logits_dtype=str(logits.dtype))
@@ -148,5 +152,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model-dir", type=Path, required=True)
     parser.add_argument("--prompt", default="The first eight prime numbers are")
+    parser.add_argument("--max-model-len", type=int, help="optional service window in tokens")
     parser.add_argument("--trust-local-tokenizer", action="store_true")
     run(parser.parse_args())

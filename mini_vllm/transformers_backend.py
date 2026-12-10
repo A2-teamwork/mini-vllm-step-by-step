@@ -6,6 +6,9 @@ class TransformersBackend:
     def __init__(self, model_dir, *, device=None, trust_local_tokenizer=False):
         options = {"local_files_only": True}
         config = transformers.AutoConfig.from_pretrained(model_dir, **options)
+        self.max_model_len = config.get_text_config().max_position_embeddings
+        if type(self.max_model_len) is not int or self.max_model_len < 1:
+            raise ValueError("expected a positive max_position_embeddings in the text config")
         model_class = getattr(transformers, config.architectures[0])
         self.tokenizer = transformers.AutoTokenizer.from_pretrained(
             model_dir, trust_remote_code=trust_local_tokenizer, **options
