@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### v0.2.0 · 输入预算与停止原因（可发布）
+
+- [请求预算教程](docs/tutorials/v0.2.0/01-request-budget.md)记录分支基线与接口。按编码后长度和有效服务窗口预检，超额与非法请求在第一次 forward 前抛出 ValueError；合法请求支持满窗口零生成和最后一步 EOS 优先。
+- [新增边界 UT](tests/unit/test_request_budget.py) 8 项通过。[历史回归](tests/unit/test_generate.py) 3 项通过。根目录运行 `python -B -m unittest discover -s tests/unit -v`，合计通过 11、失败 0、跳过 0。
+- 单 H20 复用 Qwen3.6-35B-A3B 实例，服务窗口设为 14。1 步与 8 步新增 IDs、逐步前缀及 mask 与库生成精确一致，P=6、M=8 恰好填满窗口。
+
+### v0.1.0
+
 - [第四课](docs/tutorials/v0.1.0/04-test-environment.md)在独立虚拟环境固定四项直接依赖。103 单 H20 实测 Qwen3.6 同实例 1 步和 8 步新增 IDs 精确一致，逐步前缀和 mask 核验通过，CPU UT 3 项通过。v0.1.0 可发布。
 
 - [Qwen3.6-35B-A3B 真机复测](docs/tutorials/v0.1.0/03-qwen36-preflight.md)：103 上 26 个分片齐全，张量共 66.97 GiB，离线编码成功。复查时 8 张 H20 均有计算进程，当前 Transformers 4.57.6 无法解析目标架构。单卡 1 步与 8 步验收待测，CPU 回归 3 项通过。
