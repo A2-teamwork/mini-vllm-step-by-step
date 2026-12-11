@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from numbers import Integral
 
+from .execution import next_token_logits
+
 
 @dataclass
 class _Trace:
@@ -42,8 +44,8 @@ class Engine:
         trace = _Trace([], [], "length")
         for _ in range(max_new_tokens):
             trace.input_lengths.append(len(prefix))
-            logits = self.backend.forward([prefix], [mask])
-            token = int(logits[0, -1].argmax().item())
+            scores = next_token_logits(self.backend, prefix, mask)
+            token = int(scores.argmax().item())
             prefix.append(token)
             mask.append(1)
             trace.new_ids.append(token)
