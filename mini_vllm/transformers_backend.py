@@ -36,3 +36,15 @@ class TransformersBackend:
 
     def decode(self, new_ids):
         return self.tokenizer.decode(new_ids, skip_special_tokens=True)
+
+    @torch.inference_mode()
+    def forward_cached(self, input_ids, attention_mask, position_ids, cache):
+        device = self.model.device
+        output = self.model(
+            input_ids=torch.tensor(input_ids, device=device),
+            attention_mask=torch.tensor(attention_mask, device=device),
+            position_ids=torch.tensor(position_ids, device=device),
+            past_key_values=cache,
+            use_cache=True,
+        )
+        return output.logits, output.past_key_values

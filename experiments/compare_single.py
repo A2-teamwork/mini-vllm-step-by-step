@@ -38,7 +38,12 @@ def observe(model, side):
     def capture(module, args, kwargs):
         ids = kwargs.get("input_ids", args[0] if args else None)
         mask = kwargs.get("attention_mask")
+        positions = kwargs.get("position_ids")
+        cache = kwargs.get("past_key_values")
         row = dict(ids=None if ids is None else ids.tolist(),
+                   positions=None if positions is None else positions.tolist(),
+                   cache_type=None if cache is None else type(cache).__name__,
+                   cached_length=0 if cache is None else int(cache.get_seq_length()),
                    mask_shape=list(mask.shape) if isinstance(mask, torch.Tensor) else None,
                    mask_type=type(mask).__name__,
                    mask=mask.tolist() if isinstance(mask, torch.Tensor) and mask.ndim == 2 else None)
@@ -69,12 +74,42 @@ def reference(model, ids, mask, config):
     )[0, len(ids):].tolist()
 
 
+def compare_cached(engine, ids, mask, limit, dtype):
+    tolerances = {torch.float32: (1e-5, 1e-5), torch.bfloat16: (0.25, 0.02)}
+    atol, rtol = tolerances[dtype]
+    model = engine.backend.model
+    with observe(model, "recompute") as full_rows:
+        full = engine._generate_ids(ids, mask, limit, use_cache=False, capture_logits=True)
+    with observe(model, "incremental") as rows:
+        inc = engine._generate_ids(ids, mask, limit, use_cache=True, capture_logits=True)
+    check_rows(full_rows, ids, full.new_ids)
+    for i, (a, b) in enumerate(zip_longest(full.new_ids, inc.new_ids)):
+        row = rows[i] if i < len(rows) else {}
+        context = ids + full.new_ids[:i]
+        query = context if i == 0 else context[-1:]
+        diagnostic = dict(step=i+1, full_input_length=len(context), incremental=row,
+                          full_token=a, incremental_token=b)
+        assert a == b, diagnostic
+        assert row["ids"] == [query] and row["mask"] == [[1] * len(context)], diagnostic
+        start = len(context) - len(query)
+        assert row["positions"] == [list(range(start, len(context)))], diagnostic
+        assert row["cached_length"] == start and (row["cache_type"] is None) == (i == 0), diagnostic
+        expected = torch.tensor(full.last_logits[i], dtype=torch.float32)
+        actual = torch.tensor(inc.last_logits[i], dtype=torch.float32)
+        record(**diagnostic, max_abs=(actual - expected).abs().max().item(), atol=atol, rtol=rtol)
+        torch.testing.assert_close(actual, expected, atol=atol, rtol=rtol,
+                                   msg=lambda message: f"{diagnostic}\n{message}")
+    assert full.stop_reason == inc.stop_reason and len(rows) == len(full_rows) == limit
+    record(input_ids=ids, limit=limit, full_lengths=full.input_lengths, cached_lengths=inc.input_lengths,
+           new_ids=inc.new_ids, stop=inc.stop_reason)
+
+
 def compare(engine, ids, mask, config, limit):
     model = engine.backend.model
     config.max_new_tokens = limit
     record(reference_config=config.to_dict())
     with observe(model, "manual") as manual_rows:
-        trace = engine._generate_ids(ids, mask, limit)
+        trace = engine._generate_ids(ids, mask, limit, use_cache=False)
     with observe(model, "reference") as ref_rows:
         ref = reference(model, ids, mask, config)
     ref_stop = "eos" if ref and ref[-1] in engine.backend.eos_ids else "length"
@@ -130,6 +165,7 @@ def run(args):
         raise ValueError("the comparison needs room for the prompt and eight generated tokens")
     with stage("forward"):
         logits = backend.forward([ids], [mask])
+        dtype = logits.dtype
         record(logits_shape=list(logits.shape), logits_dtype=str(logits.dtype))
         del logits
     config = GenerationConfig(do_sample=False, num_beams=1, use_cache=False,
@@ -146,6 +182,12 @@ def run(args):
     for limit in (1, 8):
         with stage(f"compare_{limit}"):
             compare(engine, ids, mask, config, limit)
+    if args.compare_cache:
+        if len(ids) < 3:
+            raise ValueError("the three-token comparison needs at least three prompt tokens")
+        for prefix, bits, limit in [(ids[:3], mask[:3], 3), (ids, mask, 1), (ids, mask, 8)]:
+            with stage(f"cache_{len(prefix)}_{limit}"):
+                compare_cached(engine, prefix, bits, limit, dtype)
 
 
 if __name__ == "__main__":
@@ -154,4 +196,5 @@ if __name__ == "__main__":
     parser.add_argument("--prompt", default="The first eight prime numbers are")
     parser.add_argument("--max-model-len", type=int, help="optional service window in tokens")
     parser.add_argument("--trust-local-tokenizer", action="store_true")
+    parser.add_argument("--compare-cache", action="store_true")
     run(parser.parse_args())

@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from numbers import Integral
 
-from .execution import next_token_logits
+from .execution import last_position, next_token_logits
 
 
 @dataclass
@@ -29,7 +29,8 @@ class Engine:
         trace = self._generate_ids(input_ids, attention_mask, max_new_tokens)
         return self.backend.decode(trace.new_ids)
 
-    def _generate_ids(self, input_ids, attention_mask, max_new_tokens, *, capture_logits=False):
+    def _generate_ids(self, input_ids, attention_mask, max_new_tokens, *, capture_logits=False,
+                      use_cache=None):
         """Start from one unpadded request. Keep the caller's initial IDs intact."""
         prefix = list(input_ids)
         mask = list(attention_mask)
@@ -43,9 +44,25 @@ class Engine:
                              f"exceeds context window ({self.max_model_len})")
 
         trace = _Trace([], [], "length")
+        cached_forward = getattr(self.backend, "forward_cached", None)
+        if use_cache is None:
+            use_cache = cached_forward is not None
+        if use_cache and cached_forward is None:
+            raise ValueError("backend does not implement forward_cached")
+        cache = None
         for _ in range(max_new_tokens):
-            trace.input_lengths.append(len(prefix))
-            scores = next_token_logits(self.backend, prefix, mask)
+            if use_cache:
+                query = prefix if cache is None else prefix[-1:]
+                positions = range(len(mask) - len(query), len(mask))
+                logits, cache = cached_forward([query], [mask], [list(positions)], cache)
+                if cache is None:
+                    raise ValueError("forward_cached returned no cache")
+                scores = last_position(logits, len(query))
+                trace.input_lengths.append(len(query))
+                del logits
+            else:
+                scores = next_token_logits(self.backend, prefix, mask)
+                trace.input_lengths.append(len(prefix))
             if capture_logits:
                 # Snapshot only this row; a view would retain the full output tensor.
                 trace.last_logits.append(scores.tolist())
