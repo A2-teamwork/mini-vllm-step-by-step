@@ -21,24 +21,19 @@
 
 ## 新检查插在原调用链的哪一处
 
+**单请求流程图。** 从上往下读。v0.1.0 从编码直接进入生成循环；v0.2.0 在两者之间插入菱形所示的预算判断。图中以合法的输入和非负整数 M 为前提，C 在加载引擎时已经确定。
+
 ```mermaid
 flowchart TD
-    U["v0.1.0 · Engine.generate(prompt, M)"] --> T["backend.encode：得到 IDs 和 mask"]
-    T --> G{"v0.2.0 · Engine 校验 M 和 P+M ≤ C"}
-    B["v0.2.0 · 加载时从文本配置和服务上限确定 C"] --> G
-    G -->|超额或参数非法| E["ValueError，零次 forward"]
-    G -->|合法| L{"v0.1.0 · 还有生成额度？"}
-    L -->|有| F["backend.forward：完整前缀 → logits"]
-    F --> A["Engine：末位置 argmax，追加 ID 和有效位"]
-    A --> H{"命中 EOS？"}
-    H -->|否| L
-    H -->|是| R["trace：停止原因为 eos"]
-    L -->|无| Z["trace：停止原因为 length"]
-    R --> D["backend.decode：仅解码新增 IDs"]
-    Z --> D
+    T["编码 prompt，得到 P 个 token"] --> G{"v0.2.0 新增<br/>P + M ≤ C？"}
+    G -->|是| L["沿用 v0.1.0 生成循环<br/>最多执行 M 次 forward"]
+    G -->|否| E["抛出 ValueError<br/>执行 0 次 forward"]
+    L --> D["解码新增 IDs，返回文本"]
     classDef added fill:#fff1c2,stroke:#8a6100,color:#292000
-    class B,G,E added
+    class G added
 ```
+
+把“山水”代入菱形：P=2、C=4。申请 M=2 时恰好装下，沿“是”进入生成循环；申请 M=8 时超额，沿“否”结束。本节把循环画成一个节点，末位置选词、追加 token 和检查 EOS 的逐步调用见[上一版的生成时序图](../v0.1.0/05-generation-engine.md)。
 
 `TransformersBackend` 从实际模型的 `config.get_text_config().max_position_embeddings` 读取文本上限。默认取该上限作为 C；调用 `load_model(..., max_model_len=4)` 可以缩小服务窗口。超过模型上限的服务配置会抛出 ValueError。自定义后端可以提供正整数属性 `max_model_len`，也可以在构造引擎时显式传入服务窗口。[加载入口](../../../mini_vllm/__init__.py) · [模型后端](../../../mini_vllm/transformers_backend.py)
 
