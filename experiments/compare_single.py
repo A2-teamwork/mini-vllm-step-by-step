@@ -82,6 +82,8 @@ def compare_cached(engine, ids, mask, limit, dtype):
         full = engine._generate_ids(ids, mask, limit, use_cache=False, capture_logits=True)
     with observe(model, "incremental") as rows:
         inc = engine._generate_ids(ids, mask, limit, use_cache=True, capture_logits=True)
+    record(input_ids=ids, limit=limit, full_lengths=full.input_lengths, cached_lengths=inc.input_lengths,
+           full_ids=full.new_ids, incremental_ids=inc.new_ids, stops=[full.stop_reason, inc.stop_reason])
     check_rows(full_rows, ids, full.new_ids)
     for i, (a, b) in enumerate(zip_longest(full.new_ids, inc.new_ids)):
         row = rows[i] if i < len(rows) else {}
@@ -97,11 +99,23 @@ def compare_cached(engine, ids, mask, limit, dtype):
         expected = torch.tensor(full.last_logits[i], dtype=torch.float32)
         actual = torch.tensor(inc.last_logits[i], dtype=torch.float32)
         record(**diagnostic, max_abs=(actual - expected).abs().max().item(), atol=atol, rtol=rtol)
-        torch.testing.assert_close(actual, expected, atol=atol, rtol=rtol,
-                                   msg=lambda message: f"{diagnostic}\n{message}")
+        try:
+            torch.testing.assert_close(actual, expected, atol=atol, rtol=rtol)
+        except AssertionError as exc:
+            # Independently let the library build the positions and manage its cache.
+            config = GenerationConfig(do_sample=False, num_beams=1, use_cache=True, max_new_tokens=limit,
+                                      eos_token_id=sorted(engine.backend.eos_ids),
+                                      pad_token_id=model.generation_config.pad_token_id,
+                                      return_dict_in_generate=True, output_logits=True)
+            native = model.generate(input_ids=torch.tensor([ids], device=model.device),
+                                    attention_mask=torch.tensor([mask], device=model.device),
+                                    generation_config=config)
+            native_scores = native.logits[i][0].float().cpu()
+            record(**diagnostic, native_ids=native.sequences[0, len(ids):].tolist(),
+                   native_cached_vs_incremental_max_abs=(native_scores - actual).abs().max().item(),
+                   native_cached_vs_full_max_abs=(native_scores - expected).abs().max().item())
+            raise AssertionError(f"{diagnostic}\n{exc}") from exc
     assert full.stop_reason == inc.stop_reason and len(rows) == len(full_rows) == limit
-    record(input_ids=ids, limit=limit, full_lengths=full.input_lengths, cached_lengths=inc.input_lengths,
-           new_ids=inc.new_ids, stop=inc.stop_reason)
 
 
 def compare(engine, ids, mask, config, limit):
@@ -185,9 +199,16 @@ def run(args):
     if args.compare_cache:
         if len(ids) < 3:
             raise ValueError("the three-token comparison needs at least three prompt tokens")
+        failures = []
         for prefix, bits, limit in [(ids[:3], mask[:3], 3), (ids, mask, 1), (ids, mask, 8)]:
             with stage(f"cache_{len(prefix)}_{limit}"):
-                compare_cached(engine, prefix, bits, limit, dtype)
+                try:
+                    compare_cached(engine, prefix, bits, limit, dtype)
+                except AssertionError as exc:
+                    failures.append(str(exc))
+                    record(limit=limit, first_difference=str(exc))
+        if failures:
+            raise AssertionError("\n".join(failures))
 
 
 if __name__ == "__main__":
