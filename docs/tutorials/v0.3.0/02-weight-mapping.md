@@ -17,6 +17,17 @@ flowchart TD
 
 调用者可传 `weight_aliases={"output.weight": "lm_head.weight"}`。左边是快照中的完整键，右边是模型参数名。教学层将精确名称转义并锚定，避免点号被当成通配符。它从 safetensors 索引或单文件头读取键名，检查源键存在，拒绝两个源键写入同一个目标，也拒绝链式重命名。没有显式别名时沿用库的原生加载映射。分片读取、模型专用的权重转换、dtype、设备放置和张量赋值均由库承担。[教学加载器](../../../mini_vllm/weights.py) · [接入模型后端的位置](../../../mini_vllm/transformers_backend.py)
 
+## 新增代码模块 · 一个别名怎样到达加载器
+
+v0.3.0 改写 `load_model` 和 `TransformersBackend.__init__`，将可选的 `weight_aliases` 从公开入口传到新模块 `mini_vllm/weights.py`。注入现成后端时没有快照可供重命名，入口会拒绝非空的别名表。[加载入口](../../../mini_vllm/__init__.py) · [后端构造函数](../../../mini_vllm/transformers_backend.py)
+
+下面按调用顺序展开 `weights.py` 中的两个新函数。以六行四列的输出矩阵为例，两步分别回答“该读哪个名字”和“这张表能否装进模型”。[权重加载源码](../../../mini_vllm/weights.py)
+
+| 新函数 | 对例子执行的操作 | 对应的收益与代价 |
+|---|---|---|
+| `_exact_renames` | 有显式别名时枚举快照键，检查源键存在、目标唯一、映射无链，再把 `output.weight` 转为精确匹配规则 | 两个键争用 `lm_head.weight` 时可在搬运张量前报错，代价是读取并遍历键名 |
+| `load_weights` | 将映射交给 `model_class.from_pretrained`，要求库返回加载报告。任何非空问题项都会触发异常，检查通过才返回 `model.eval()` | 即使名字正确，也能拦下形状为 `[5,4]` 的错误矩阵，代价是库可能已经分配了临时模型 |
+
 ## 设计收益与代价
 
 调用方可以用原有的 generate 入口处理命名不同的兼容快照。教学层要求实际模型加载报告为空才交付模型。比如把输出矩阵裁成五行，库会报告目标键、收到的 [5,4] 与需要的 [6,4]。为取得这份结构化报告，加载器允许库临时构造模型，再将报告里的问题转成异常。因而错误形状的快照仍可能消耗部分加载时间与内存；显式别名冲突则在读入权重数据之前就能发现。该策略覆盖库报告的有效参数，模型库对权重绑定与模型特有转换的规则仍然生效。
@@ -25,7 +36,7 @@ flowchart TD
 
 ## 在 CPU 上检验五种快照
 
-在 Linux / Python 3.10 环境按 `python -m pip install -r requirements.txt` 安装依赖。以下测试在临时目录中生成本地 tokenizer、GPT-2 配置和 safetensors 文件，走公开 load_model 入口，无需下载测试权重。[环境说明](../v0.1.0/04-test-environment.md) · [微型权重 UT](../../../tests/unit/test_weights.py)
+在 Linux / Python 3.10 环境按 `python -m pip install -r requirements.txt` 安装依赖。以下测试在临时目录中生成本地 tokenizer、GPT-2 配置和 safetensors 文件，走公开 load_model 入口，无需下载测试权重。[环境说明](../v0.1.0/02-test-environment.md) · [微型权重 UT](../../../tests/unit/test_weights.py)
 
 | 改变什么 | 检查什么 |
 |---|---|

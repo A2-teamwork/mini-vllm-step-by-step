@@ -16,13 +16,27 @@ flowchart LR
 
 对脚本 [3,4]，第一次输入的 IDs 和 mask 都是 [1,2] 形状的二维数组，分数表形状为 [1,2,6]。执行函数检查批次为 1、位置数等于前缀长度、词表非空，然后交回六个分数。Engine 选出 3。下一步位置数变为 3，选出 4 后停止。两版本的原始新增 IDs 都是 [3,4]，原因都是 eos，调用均为两次。将上限改为 1，结果为 [3]、length、一次调用。
 
+## 新增代码模块 · 一次 forward 的输出检查
+
+v0.2.0 在 `Engine._generate_ids` 中直接读 `logits[0, -1]`。v0.3.0 将调用和切片移到新增的 `mini_vllm/execution.py::next_token_logits`，在两者之间加入形状检查。以下是简化代码。[执行函数](../../../mini_vllm/execution.py)
+
+```python
+logits = backend.forward([prefix], [mask])
+shape = tuple(logits.shape)
+if len(shape) != 3 or shape[:2] != (1, len(prefix)) or shape[2] == 0:
+    raise ValueError(f"expected logits [1, {len(prefix)}, vocab>0], got {shape}")
+return logits[0, -1]
+```
+
+调用端现在用 `scores = next_token_logits(self.backend, prefix, mask)` 取得一行词表分数，再执行原有的 argmax。每步仍只调用一次 forward，新增开销是一次函数调用与固定数量的维度检查。[Engine 调用处](../../../mini_vllm/engine.py)
+
 ## 设计收益与代价
 
 上一版直接索引 logits。若后端意外把两位置输出截成 [1,1,6]，末位置索引仍然有效，生成循环可能默默采纳错误位置。本版在产出 token 之前报告期望和实际形状。每步只读取三个维度并切片；选词和请求状态仍由 Engine 管理。[执行函数](../../../mini_vllm/execution.py) · [调用处](../../../mini_vllm/engine.py)
 
 本版采用完整前缀重算、关闭 cache。下一版接入增量执行时，缓存句柄应归属于单个请求，在该请求结束时释放；后端提供创建和更新缓存的模型操作。共享后端可供多次 generate 使用。
 
-对读上游 commit `13148496dec601c2ccecb732ce9cc3c073c3e440` 的 `vllm/v1/worker/gpu/model_runner.py::load_model`：runner 委托 model_loader.load_model 构造模型，并把实例保存在 self.model。教学版沿用后端持有模型的方式，执行函数只使用已有 forward。[上一步的模型后端](../v0.1.0/02-real-model.md)
+对读上游 commit `13148496dec601c2ccecb732ce9cc3c073c3e440` 的 `vllm/v1/worker/gpu/model_runner.py::load_model`：runner 委托 model_loader.load_model 构造模型，并把实例保存在 self.model。教学版沿用后端持有模型的方式，执行函数只使用已有 forward。[上一步的模型后端](../v0.1.0/01-single-request.md#模型后端的接口)
 
 ## 基线与复现
 
