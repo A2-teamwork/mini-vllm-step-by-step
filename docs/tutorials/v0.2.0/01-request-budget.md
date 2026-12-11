@@ -1,6 +1,6 @@
 # v0.2.0 · 在第一次 forward 前检查请求预算
 
-上一课里，`engine.generate("山水", 8)` 已经能完成一次续写。tokenizer 把“山水”编码为 `[1,2]`，引擎做两次完整前缀 forward，依次选出“清”和 EOS，最后只解码新增 IDs，返回“清”。参数 8 给出了循环最多可以走多少步。现在给同一个服务加上**总共四个 token** 的窗口，它还能接下这个请求吗？[上一课的架构与调用链](../v0.1.0/05-generation-engine.md) · [“山水”的六词词表](../v0.1.0/01-single-request.md)
+上一课里，`engine.generate("山水", 8)` 已经能完成一次续写。tokenizer 把“山水”编码为 `[1,2]`，引擎做两次完整前缀 forward，依次选出“清”和 EOS，最后只解码新增 IDs，返回“清”。参数 8 给出了循环最多可以走多少步。现在给同一个服务加上**总共四个 token** 的窗口，它还能接下这个请求吗？[上一课的架构与调用链](../v0.1.0/01-single-request.md) · [“山水”的六词词表](../v0.1.0/01-single-request.md#手算一次山水续写)
 
 ## 同一个请求，两版分别怎样执行
 
@@ -10,6 +10,25 @@
 |---|---|---|
 | `generate("山水", 8)` | 从两个输入 ID 开始生成，第二步遇 EOS，返回“清” | 预算为 2+8=10，超过 4，抛出 ValueError，forward 零次 |
 | `generate("山水", 2)` | 第二步追加 EOS，返回“清” | 预算为 2+2=4，进入原循环。两次 forward，新增 IDs 为 [3,4]，原因为 eos |
+
+## 新增代码模块 · 窗口在哪里确定，预算在哪里执行
+
+v0.2.0 改了三个已有模块。窗口在加载阶段确定一次，预算在每次请求编码后判断一次。
+
+| 改动位置 | 新增的逻辑 | 对应的收益与代价 |
+|---|---|---|
+| `TransformersBackend.__init__` | 从 `config.get_text_config().max_position_embeddings` 读取并校验模型文本窗口 | 服务有快照提供的上界，配置须提供有效的正整数 |
+| `load_model` → `Engine.__init__` | 传递可选的 `max_model_len`，默认采用模型上界。显式窗口大于已知上界时拒绝创建引擎 | 调用方可为同一快照设置更小的服务窗口，Engine 只需保存一个整数 |
+| `Engine._generate_ids` | 在原有 mask 校验后检查 M 是非负整数并排除布尔值，再比较 `len(prefix) + M` 与窗口 | 超额请求执行零次 forward，提前遇 EOS 原本可能装得下的请求也按申请额度判断 |
+
+下列伪代码对应最后一行。错误信息带上 P、M 和 C，调用方可直接算出还能申请多少个 token。[请求执行源码](../../../mini_vllm/engine.py)
+
+```text
+P = len(prefix)
+若 M 是布尔值、非整数或负数，抛出 ValueError
+若 P + M > self.max_model_len，抛出包含 P、M 和窗口的 ValueError
+进入 v0.1.0 的生成循环，最多执行 M 步
+```
 
 ## 设计收益：为什么在第一次 forward 前检查预算？
 
@@ -33,7 +52,7 @@ flowchart TD
     class G added
 ```
 
-把“山水”代入菱形：P=2、C=4。申请 M=2 时恰好装下，沿“是”进入生成循环；申请 M=8 时超额，沿“否”结束。本节把循环画成一个节点，末位置选词、追加 token 和检查 EOS 的逐步调用见[上一版的生成时序图](../v0.1.0/05-generation-engine.md)。
+把“山水”代入菱形：P=2、C=4。申请 M=2 时恰好装下，沿“是”进入生成循环；申请 M=8 时超额，沿“否”结束。本节把循环画成一个节点，末位置选词、追加 token 和检查 EOS 的逐步调用见[上一版的生成时序图](../v0.1.0/01-single-request.md#手算一次山水续写)。
 
 `TransformersBackend` 从实际模型的 `config.get_text_config().max_position_embeddings` 读取文本上限。默认取该上限作为 C；调用 `load_model(..., max_model_len=4)` 可以缩小服务窗口。超过模型上限的服务配置会抛出 ValueError。自定义后端可以提供正整数属性 `max_model_len`，也可以在构造引擎时显式传入服务窗口。[加载入口](../../../mini_vllm/__init__.py) · [模型后端](../../../mini_vllm/transformers_backend.py)
 
@@ -59,7 +78,7 @@ P 取编码后的 `len(input_ids)`，自动加入的特殊 token 也占一个位
 
 **基线复核。** 开发前 `refs/heads/v0.1.0` 与本地 `refs/heads/main` 同为 `626fc673cb1f5e75fc180d8c11088e089f3efa15`，引擎和 UT 无差异。`V0.2.0` 从该提交建立，实现与 UT 为 `c3911cf`。基线已支持合法零生成、追加后遇 EOS 停止和长度停止；本版为预算拒绝、窗口恰满和最后一步 EOS 补上断言。[生成循环](../../../mini_vllm/engine.py) · [历史 UT](../../../tests/unit/test_generate.py)
 
-从仓库根目录运行。CPU 假后端只需要 NumPy；单卡虚拟环境的直接依赖由 requirements.txt 固定，安装命令为 `python -m pip install -r requirements.txt`。[环境准备](../v0.1.0/04-test-environment.md) · [新增 UT](../../../tests/unit/test_request_budget.py)
+从仓库根目录运行。CPU 假后端只需要 NumPy；单卡虚拟环境的直接依赖由 requirements.txt 固定，安装命令为 `python -m pip install -r requirements.txt`。[环境准备](../v0.1.0/02-test-environment.md) · [新增 UT](../../../tests/unit/test_request_budget.py)
 
 ```shell
 python -B -m unittest discover -s tests/unit -p test_request_budget.py -v

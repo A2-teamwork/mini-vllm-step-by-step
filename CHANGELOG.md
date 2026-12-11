@@ -10,12 +10,12 @@
 
 ### v0.1.0
 
-- [第四课](docs/tutorials/v0.1.0/04-test-environment.md)在独立虚拟环境固定四项直接依赖。103 单 H20 实测 Qwen3.6 同实例 1 步和 8 步新增 IDs 精确一致，逐步前缀和 mask 核验通过，CPU UT 3 项通过。v0.1.0 可发布。
+- [单卡运行附录](docs/tutorials/v0.1.0/02-test-environment.md)在独立虚拟环境固定四项直接依赖。103 单 H20 实测 Qwen3.6 同实例 1 步和 8 步新增 IDs 精确一致，逐步前缀和 mask 核验通过，CPU UT 3 项通过。v0.1.0 可发布。
 
-- [Qwen3.6-35B-A3B 真机复测](docs/tutorials/v0.1.0/03-qwen36-preflight.md)：103 上 26 个分片齐全，张量共 66.97 GiB，离线编码成功。复查时 8 张 H20 均有计算进程，当前 Transformers 4.57.6 无法解析目标架构。单卡 1 步与 8 步验收待测，CPU 回归 3 项通过。
+- [Qwen3.6-35B-A3B 真机复测](docs/tutorials/v0.1.0/01-single-request.md#从快照构造真实后端)：103 上 26 个分片齐全，张量共 66.97 GiB，离线编码成功。复查时 8 张 H20 均有计算进程，当前 Transformers 4.57.6 无法解析目标架构。单卡 1 步与 8 步验收待测，CPU 回归 3 项通过。
 
 目标版本 `v0.1.0` 的[第一课](docs/tutorials/v0.1.0/01-single-request.md)已完成 CPU 单请求闭环。手写循环从完整前缀的末位置 logits 贪心选词，追加 token 与有效 mask 位，遇 EOS 或达到上限后解码新增 IDs。
 
 - CPU 必验已运行。从根目录执行 `python -B -m unittest discover -s tests/unit -v`，收集 3、通过 3、失败 0、跳过 0。覆盖首末位置选词、首步 EOS、逐步前缀与 mask、8 步上限和返回文本范围。见[测试代码](tests/unit/test_generate.py)。
-- [第二课](docs/tutorials/v0.1.0/02-real-model.md)接入单卡离线加载与[同实例对照入口](experiments/compare_single.py)，记录逐步 IDs、mask、首次分歧及阶段显存。完整 CPU UT 再次通过 3、失败 0、跳过 0。
+- [模型后端](docs/tutorials/v0.1.0/01-single-request.md#模型后端的接口)接入单卡离线加载与[同实例对照入口](experiments/compare_single.py)，记录逐步 IDs、mask、首次分歧及阶段显存。完整 CPU UT 再次通过 3、失败 0、跳过 0。
 - 103 单卡预检实测：33 个分片的张量共 105.84 GiB，启动前空闲 95.33 GiB。Transformers 4.57.6 的 AutoConfig 也无法识别该架构。原生 tokenizer 已离线编码；目标模型加载、1 步和 8 步 IDs、mask 与显存峰值待测，版本保持 Unreleased。
