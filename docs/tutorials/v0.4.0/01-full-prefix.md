@@ -22,15 +22,35 @@ flowchart LR
 | 2 | 1,2,1,3 | 1,1,1,1 | 1,0,2,0,0,0 | 3,2 |
 | 3 | 1,2,1,3,2 | 1,1,1,1,1 | 1,2,0,0,0,0 | 3,2,1 |
 
-`Engine._generate_ids` 在预算校验后创建 `_Trace`，每次 forward 后执行下面的代码。达到第 3 步时额度用完，停止原因为 `length`。[引擎与轨迹](../../../mini_vllm/engine.py) · [末位置提取](../../../mini_vllm/execution.py)
+提交 `3bc76d6` 在 `mini_vllm/engine.py` 改了三处。下面按执行关系节选差异，分别对应轨迹字段、请求开关和生成循环。每个请求创建自己的列表，循环在取到末行、执行 argmax 前按需复制。[引擎与轨迹](../../../mini_vllm/engine.py)
+
+```diff
+ class _Trace:
+     # … 原有字段
++    last_logits: list = field(default_factory=list)
+
+-    def _generate_ids(self, input_ids, attention_mask, max_new_tokens):
++    def _generate_ids(self, input_ids, attention_mask, max_new_tokens, *, capture_logits=False):
+
+             scores = next_token_logits(self.backend, prefix, mask)
++            if capture_logits:
++                trace.last_logits.append(scores.tolist())
+             token = int(scores.argmax().item())
+```
+
+用表中的脚本后端检验这两种观测值。长度来自实际送入模型的前缀，六个分数来自对应步骤的末行。[三步基线测试](../../../tests/unit/test_recompute.py)
 
 ```python
-if capture_logits:
-    trace.last_logits.append(scores.tolist())
-token = int(scores.argmax().item())
+trace = engine._generate_ids(*backend.encode("山水山"), 3, capture_logits=True)
+assert trace.input_lengths == [3, 4, 5]
+assert trace.last_logits[0] == [1, 0, 0, 2, 0, 0]
 ```
 
 ## 设计收益与代价
+
+**同一个 ID 能容许多大的分数变化？** 第一轮的最高分是 ID 3 的 2，第二高分是 ID 0 的 1，两者间隔为 1。设另一条路径对每个候选分数的改动最多为 ε。最不利的情形是第一名降低 ε、第二名升高 ε，它们之间仍至少相差 1−2ε。因此 ε<0.5 足以保证这一步仍选 3。恰好等于 0.5 时两者可以打平。反过来，仅看到两边都选 3，并推不出每个候选分数的误差上限。这解释了本课为何保留一整行 logits 供下一课比较。
+
+这条基线也能量化重复工作。设 prompt 长度为 P，实际执行 T 步，第 t 步（从 1 起算）读取 P+t−1 个位置，合计 **TP + T(T−1)/2**。代入 P=T=3 得到 12，对应表中的 3+4+5。这个和统计送入模型的位置数。算子耗时和访存开销需要在设备上另行测量。
 
 ID 只告诉读者哪个候选胜出。保存六个分数可以查出哪个候选先偏离，长度轨迹则可以查出后端从哪一步开始少读或多读了输入。只复制末行可避免 trace 长期持有整张输出张量。开启诊断后，每步仍要向主机复制 V 个分数，三步就是三行，GPU 运行还会引入同步。公开的 `generate` 默认关闭这项记录。
 

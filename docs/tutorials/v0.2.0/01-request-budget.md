@@ -21,14 +21,18 @@ v0.2.0 改了三个已有模块。窗口在加载阶段确定一次，预算在�
 | `load_model` → `Engine.__init__` | 传递可选的 `max_model_len`，默认采用模型上界。显式窗口大于已知上界时拒绝创建引擎 | 调用方可为同一快照设置更小的服务窗口，Engine 只需保存一个整数 |
 | `Engine._generate_ids` | 在原有 mask 校验后检查 M 是非负整数并排除布尔值，再比较 `len(prefix) + M` 与窗口 | 超额请求执行零次 forward，提前遇 EOS 原本可能装得下的请求也按申请额度判断 |
 
-下列伪代码对应最后一行。错误信息带上 P、M 和 C，调用方可直接算出还能申请多少个 token。[请求执行源码](../../../mini_vllm/engine.py)
+提交 `c3911cf` 修改了 `mini_vllm/engine.py::Engine._generate_ids`。旧版在 mask 校验后只用 `if max_new_tokens < 0` 拒绝负数。新版在同一位置加入以下代码，下一行才创建轨迹并准备进入生成循环。[请求执行源码](../../../mini_vllm/engine.py)
 
-```text
-P = len(prefix)
-若 M 是布尔值、非整数或负数，抛出 ValueError
-若 P + M > self.max_model_len，抛出包含 P、M 和窗口的 ValueError
-进入 v0.1.0 的生成循环，最多执行 M 步
+```python
+if isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, Integral) or max_new_tokens < 0:
+    raise ValueError("max_new_tokens must be a nonnegative integer")
+max_new_tokens = int(max_new_tokens)
+if len(prefix) + max_new_tokens > self.max_model_len:
+    raise ValueError(f"prompt ({len(prefix)}) + max_new_tokens ({max_new_tokens}) "
+                     f"exceeds context window ({self.max_model_len})")
 ```
+
+在 Python 中 `True` 也满足 `isinstance(True, Integral)`，所以第一行单独检查 `bool`。对“山水”申请 8 步，第二个判断代入 `2 + 8 > 4`，异常中的三个数都来自这次请求，后端调用次数为 0。
 
 ## 设计收益：为什么在第一次 forward 前检查预算？
 
@@ -59,6 +63,10 @@ flowchart TD
 P 取编码后的 `len(input_ids)`，自动加入的特殊 token 也占一个位置。单请求的 mask 应与 IDs 等长且全为 1。M 必须是非负整数，布尔值、浮点数和字符串会被拒绝。引擎要求 P 至少为 1，且 P + M ≤ C。由于 M ≥ 0，这也保证 P ≤ C。这个设计在执行前为整个请求预留额度；即使模型可能首步就遇到 EOS，超额请求也会直接报错，输入和生成上限都按调用方给定的值处理。
 
 ## 手算边界与停止原因
+
+**为什么判断式用 `>` 拒绝，恰好相等仍能生成？** 从 0 开始给位置编号。设已生成 k 个 token，此时序列长度为 P+k，最后一个已写入的位置是 P+k−1。若还有一步可走，下一枚 token 会写入位置 P+k。服务窗口 C 的最后一个合法位置是 C−1，因此这一步需要 P+k<C。要保证申请的 M 步全部可走，只需在最后一次写入前代入 k=M−1，就得到 P+M≤C。M=0 时不会写入，只需检查输入本身装得下。
+
+例如 P=3、M=1、C=4，唯一一次 forward 读取位置 0、1、2，选出的 ID 写到位置 3，请求随即结束。总长度达到了 4，整个过程只做了一次 forward。这也是边界用例需要同时断言**结果长度和调用次数**的原因。[恰好装满窗口的 UT](../../../tests/unit/test_request_budget.py)
 
 沿用“山”=1、“水”=2、“清”=3、EOS 集合为 {4,5} 的小词表。P=3、M=1 时，唯一一次 forward 读入 `[[1,2,1]]` 和 `[[1,1,1]]`。若选出 3，新增 IDs 为 `[3]`，返回“清”，额度耗尽。若选出 5，循环先将 5 写入轨迹，再识别 EOS，所以原因为 `eos`，解码后的可见文本为空。
 

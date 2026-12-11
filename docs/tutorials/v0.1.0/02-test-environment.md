@@ -12,6 +12,20 @@ v0.1.0 的单卡入口是 `experiments/compare_single.py`。下表按执行顺�
 | `run(args)` | 加载前读取分片索引，比较权重字节数与单卡空闲显存。权重本身就放不下时可提前报错 | 需要读取索引和分片文件大小，这个估算只覆盖权重 |
 | `compare` → `observe`、`check_rows` | 让同一模型分别走手写循环与参考端。用 forward 前置钩子记录实际 IDs 和 mask，逐步检查两端是否都收到了预期的完整前缀 | 两端各运行一遍生成，钩子还需将设备上的输入复制到主机以供核对 |
 
+**加载前检查写在哪里？** 提交 `626fc67` 的 `experiments/compare_single.py::run` 在读取快照索引后、进入加载阶段前检查可用显存。下列伪代码省略日志、单卡数量和配置检查，仅保留显存判断的位置。
+
+```python
+tensor_bytes = int(index["metadata"]["total_size"])
+free, _ = torch.cuda.mem_get_info()
+if free <= tensor_bytes:
+    errors.append("可用显存不足以容纳原精度权重")
+if errors:
+    raise RuntimeError("\n".join(errors))
+engine = load_model(path, device="cuda:0", trust_local_tokenizer=args.trust_local_tokenizer)
+```
+
+例如空闲 60 GiB、索引记录权重 67 GiB，脚本会在分配模型前报错。通过这一步只说明权重字节数小于当前空闲显存，后续 forward 还需要临时张量。
+
 ## 1. 登录测试机，准备同一版本的代码
 
 在本机终端用已有的 SSH 配置登录。将下列别名替换为自己的测试机别名。后续命令均在远端 Bash 中执行。
@@ -85,6 +99,10 @@ PY
 对应快照应有 26 个分片，文件合计 71,903,776,776 字节。两项类名应为 `Qwen3_5MoeConfig` 和 `Qwen3_5MoeForConditionalGeneration`。若报无法识别 `qwen3_5_moe`，先回到第 2、3 步核实正在使用的解释器和 Transformers 版本。配置与加载过程见[从模型快照构造后端](01-single-request.md#从快照构造真实后端)。
 
 ## 5. 复查单卡资源，启动对照
+
+**为什么预检要读分片索引里的字节数？** 一个含 N 个元素、每元素占 b 字节的张量，需要 N × b 字节存储。全模型的权重占用可以按张量逐项相加。以本例索引中的 71,903,645,408 个张量字节计算，除以 2³⁰ 约为 66.97 GiB。MoE 每个 token 只路由到部分专家，而本例的加载器会把所有专家权重都放到同一设备上，所以估算常驻权重时要计入全部专家。
+
+第一次 forward 还会产生中间激活、输出 logits 和算子临时缓冲。由此可知，权重本身就超过空闲显存时，加载前便可以拒绝运行；权重装得下时，还要通过下面的单卡对照测量实际峰值。[加载与 forward 分阶段测量](../../../experiments/compare_single.py)
 
 优先使用调度器分配的单卡。在宿主机直接运行时，先列出获准使用的 GPU，按 UUID 对照计算进程、利用率和可用显存。利用率是瞬时值，一张卡显示 0% 时仍可能有进程占用。这个快照的张量约为 66.97 GiB，还需为激活值和临时缓冲预留显存。
 

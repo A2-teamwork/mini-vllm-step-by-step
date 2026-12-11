@@ -4,6 +4,16 @@
 
 ## 谁负责映射，谁搬运张量
 
+### 把一行权重换错，会选出什么词？
+
+微型 GPT-2 的输出层将四维隐藏向量 h 投影成六个候选分数。把 h 写成列向量，忽略偏置，这一步就是 z = Wh，其中 W 有六行四列。第 i 个 token 的分数是 W 的第 i 行与 h 的点积。行的顺序因此和 tokenizer 的 ID 直接相关。[PyTorch 线性层的权重布局](https://docs.pytorch.org/docs/2.9/generated/torch.nn.Linear.html)
+
+用测试里的数字手算一次。W 按行填入 0 到 23，取一个便于观察的示例向量 h=(1,0,0,0)。六个点积就是 W 的第一列，即 `[0,4,8,12,16,20]`，胜者为 ID 5。若装载时把第 0 行与第 5 行交换，矩阵仍是 6×4，胜者却变成 ID 0。这个例子只演算输出投影，实际隐藏向量由模型产生。
+
+因此别名映射只翻译整张张量的参数名，行列顺序和元素值都要保留。`test_exact_alias_loads_tensor` 逐元素比较全部 24 个值，并单独核对仍按原名加载的词嵌入。它能发现只看形状会漏掉的错装。[权重映射 UT](../../../tests/unit/test_weights.py)
+
+### 从键名到模型参数
+
 这张加载流程图从上向下读。旧版直接从 from_pretrained 得到模型；本版在同一次调用的前后各增加一个检查点。
 
 ```mermaid
@@ -27,6 +37,40 @@ v0.3.0 改写 `load_model` 和 `TransformersBackend.__init__`，将可选的 `we
 |---|---|---|
 | `_exact_renames` | 有显式别名时枚举快照键，检查源键存在、目标唯一、映射无链，再把 `output.weight` 转为精确匹配规则 | 两个键争用 `lm_head.weight` 时可在搬运张量前报错，代价是读取并遍历键名 |
 | `load_weights` | 将映射交给 `model_class.from_pretrained`，要求库返回加载报告。任何非空问题项都会触发异常，检查通过才返回 `model.eval()` | 即使名字正确，也能拦下形状为 `[5,4]` 的错误矩阵，代价是库可能已经分配了临时模型 |
+
+提交 `85f2662` 新增 `mini_vllm/weights.py`。在 `_exact_renames` 读出快照键名并检查别名源键存在之后，下面这段源码为每个目标名登记来源。
+
+```python
+targets = {}
+for name in sorted(names):
+    target = aliases.get(name, name)
+    if target in targets:
+        raise ValueError(f"{targets[target]} and {name} both map to {target}")
+    if target != name and target in aliases:
+        raise ValueError(f"chained weight aliases are unsupported: {name} -> {target}")
+    targets[target] = name
+return {f"^{re.escape(name)}$": target for name, target in aliases.items()}
+```
+
+假设快照同时有 `output.weight` 和 `lm_head.weight`，原名加载的键也参加这个循环，第二次登记同一目标就会抛错。若快照只有前一个输出层键，生成的匹配式是 `^output\.weight$`，它只匹配这个完整键名。
+
+同一文件的 `load_weights` 接着把规则传入模型库。以下节选从可选设备参数已放入 `options` 的位置开始。
+
+```python
+if aliases:
+    options["key_mapping"] = _exact_renames(model_dir, aliases)
+model, report = model_class.from_pretrained(
+    model_dir, config=config, dtype="auto", local_files_only=True,
+    # Collect named shape errors; reject the provisional model below.
+    output_loading_info=True, ignore_mismatched_sizes=True, **options,
+)
+problems = [f"{field}: {sorted(items)}" for field, items in report.items() if items]
+if problems:
+    raise ValueError("checkpoint does not match model: " + "; ".join(problems))
+return model.eval()
+```
+
+`ignore_mismatched_sizes=True` 让库把尺寸差异写入报告。若同名输出表只有五行，报告中的尺寸问题会进入 `problems`，函数在交付模型前抛错。
 
 ## 设计收益与代价
 

@@ -18,6 +18,10 @@ flowchart LR
 
 ## 新增代码模块 · 一次 forward 的输出检查
 
+把返回值记成三维表 Z[b,t,v]，三个下标分别选请求、输入位置和候选词。对“山水”，目标运算是固定 b=0、t=1，仅在六个候选词之间取最大值。第一行 `[1,0,0,0,0,0]` 和第二行 `[1,0,0,2,0,0]` 分别会选出 0 和 3。如果直接对整张表执行无轴参数的 `argmax()`，按行展平后最大元素的下标是 6+3=9，已经超出六词词表。先切出一行，返回的下标才天然落在合法 ID 范围内。
+
+这里有两个独立的正确性条件。形状检查能发现后端少交一个位置；若后端交回两行却交换了行序，形状仍然正确。脚本后端故意给首末位置设置不同的胜者，用生成的 ID 检查行的含义。读测试时可以分别找到检查形状和检查行为的断言。[形状用例](../../../tests/unit/test_execution.py) · [选词用例](../../../tests/unit/test_generate.py)
+
 v0.2.0 在 `Engine._generate_ids` 中直接读 `logits[0, -1]`。v0.3.0 将调用和切片移到新增的 `mini_vllm/execution.py::next_token_logits`，在两者之间加入形状检查。以下是简化代码。[执行函数](../../../mini_vllm/execution.py)
 
 ```python
@@ -28,7 +32,16 @@ if len(shape) != 3 or shape[:2] != (1, len(prefix)) or shape[2] == 0:
 return logits[0, -1]
 ```
 
-调用端现在用 `scores = next_token_logits(self.backend, prefix, mask)` 取得一行词表分数，再执行原有的 argmax。每步仍只调用一次 forward，新增开销是一次函数调用与固定数量的维度检查。[Engine 调用处](../../../mini_vllm/engine.py)
+提交 `6772d2b` 在 `mini_vllm/engine.py::Engine._generate_ids` 的生成循环中替换了这两行。下一个操作仍是 `prefix.append(token)`。[Engine 调用处](../../../mini_vllm/engine.py)
+
+```diff
+- logits = self.backend.forward([prefix], [mask])
+- token = int(logits[0, -1].argmax().item())
++ scores = next_token_logits(self.backend, prefix, mask)
++ token = int(scores.argmax().item())
+```
+
+若“山水”的后端只返回一行，旧调用仍能取到 `[0, -1]`。新调用在返回 `scores` 前就发现位置数应为 2，循环因此不会把错误候选追加到前缀。
 
 ## 设计收益与代价
 
