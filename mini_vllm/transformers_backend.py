@@ -20,6 +20,7 @@ class TransformersBackend:
         if eos is None:
             eos = self.tokenizer.eos_token_id
         self.eos_ids = set(eos if isinstance(eos, list) else [eos])
+        self.pad_token_id = self.tokenizer.pad_token_id
 
     def encode(self, prompt):
         encoded = self.tokenizer(prompt, return_attention_mask=True)

@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from numbers import Integral
 
-from .execution import last_position, next_token_logits
+from .execution import last_position, last_positions, next_token_logits
 
 
 @dataclass
@@ -29,11 +29,7 @@ class Engine:
         trace = self._generate_ids(input_ids, attention_mask, max_new_tokens)
         return self.backend.decode(trace.new_ids)
 
-    def _generate_ids(self, input_ids, attention_mask, max_new_tokens, *, capture_logits=False,
-                      use_cache=None):
-        """Start from one unpadded request. Keep the caller's initial IDs intact."""
-        prefix = list(input_ids)
-        mask = list(attention_mask)
+    def _validate_request(self, prefix, mask, max_new_tokens):
         if not prefix or len(prefix) != len(mask) or any(bit != 1 for bit in mask):
             raise ValueError("expected a nonempty, unpadded prompt with a matching mask")
         if isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, Integral) or max_new_tokens < 0:
@@ -43,6 +39,62 @@ class Engine:
             raise ValueError(f"prompt ({len(prefix)}) + max_new_tokens ({max_new_tokens}) "
                              f"exceeds context window ({self.max_model_len})")
 
+    def generate_batch(self, prompts: list[str], max_new_tokens: int) -> list[str]:
+        """Greedily decode a fixed batch, preserving the caller's row order."""
+        if isinstance(prompts, str):
+            raise TypeError("expected a sequence of prompts")
+        inputs = [self.backend.encode(prompt) for prompt in prompts]
+        return [self.backend.decode(trace.new_ids)
+                for trace in self._generate_batch_ids(inputs, max_new_tokens)]
+
+    def _generate_batch_ids(self, inputs, max_new_tokens):
+        """Use one model cache with a stable row per request."""
+        for ids, bits in inputs:
+            self._validate_request(ids, bits, max_new_tokens)
+        traces = [_Trace([], [], "length") for _ in inputs]
+        if not inputs or max_new_tokens == 0:
+            return traces
+
+        lengths = [len(ids) for ids, _ in inputs]
+        width = max(lengths)
+        pad = getattr(self.backend, "pad_token_id", None)
+        if pad is None:
+            pad = inputs[0][0][0]  # A valid vocabulary ID for masked slots.
+        query, masks, positions = [], [], []
+        for ids, _ in inputs:
+            padding = width - len(ids)
+            query.append([pad] * padding + list(ids))
+            masks.append([0] * padding + [1] * len(ids))
+            positions.append([0] * padding + list(range(len(ids))))
+
+        cache = None
+        for step in range(max_new_tokens):
+            logits, cache = self.backend.forward_cached(query, masks, positions, cache)
+            if cache is None:
+                raise ValueError("forward_cached returned no cache")
+            scores = last_positions(logits, len(inputs), len(query[0]))
+            tokens = scores.argmax(-1).tolist()
+            del scores, logits
+            for row, (trace, token) in enumerate(zip(traces, tokens)):
+                if trace.stop_reason != "eos":
+                    trace.input_lengths.append(lengths[row] if step == 0 else 1)
+                    trace.new_ids.append(token)
+                    if token in self.backend.eos_ids:
+                        trace.stop_reason = "eos"
+                live = trace.stop_reason != "eos"
+                query[row] = [token if live else pad]
+                positions[row] = [lengths[row] + step if live else 0]
+                masks[row].append(int(live))
+            if all(trace.stop_reason == "eos" for trace in traces):
+                break
+        return traces
+
+    def _generate_ids(self, input_ids, attention_mask, max_new_tokens, *, capture_logits=False,
+                      use_cache=None):
+        """Start from one unpadded request. Keep the caller's initial IDs intact."""
+        prefix = list(input_ids)
+        mask = list(attention_mask)
+        self._validate_request(prefix, mask, max_new_tokens)
         trace = _Trace([], [], "length")
         cached_forward = getattr(self.backend, "forward_cached", None)
         if use_cache is None:

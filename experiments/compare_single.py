@@ -153,6 +153,45 @@ def compare_cached(engine, ids, mask, limit, dtype):
     assert full.stop_reason == inc.stop_reason and len(rows) == len(full_rows) == limit
 
 
+def compare_fixed_batch(engine, inputs, limit):
+    """Compare each batch row with its independent cached greedy run."""
+    singles = [engine._generate_ids(ids, mask, limit) for ids, mask in inputs]
+    with observe(engine.backend.model, "batch") as calls:
+        traces = engine._generate_batch_ids(inputs, limit)
+    record(limit=limit, prompts=[ids for ids, _ in inputs],
+           single_ids=[t.new_ids for t in singles], batch_ids=[t.new_ids for t in traces],
+           stops=[t.stop_reason for t in traces], shapes=[c["mask_shape"] for c in calls],
+           valid_lengths=[[sum(row) for row in c["mask"]] for c in calls])
+    for step in range(limit):
+        for row, (single, batch) in enumerate(zip(singles, traces)):
+            expected = single.new_ids[step] if step < len(single.new_ids) else None
+            actual = batch.new_ids[step] if step < len(batch.new_ids) else None
+            if actual != expected:
+                diagnostic = dict(request=row, step=step + 1, prefix=inputs[row][0] + single.new_ids[:step],
+                                  single_token=expected, batch_token=actual)
+                record(first_difference=diagnostic)
+                raise AssertionError(diagnostic)
+    assert [t.stop_reason for t in singles] == [t.stop_reason for t in traces]
+    assert len(calls) == max(len(t.new_ids) for t in singles)
+    width = max(len(ids) for ids, _ in inputs)
+    for step, call in enumerate(calls):
+        assert call["mask_shape"] == [len(inputs), width + step], call
+        for row, (ids, _) in enumerate(inputs):
+            n = len(ids)
+            generated = singles[row].new_ids
+            live = step < len(generated)
+            assert len(call["ids"][row]) == (width if step == 0 else 1), call
+            if live:
+                assert sum(call["mask"][row]) == n + step, call
+                assert call["mask"][row] == [0] * (width - n) + [1] * (n + step), call
+                if step == 0:
+                    assert call["ids"][row][-n:] == ids, call
+                    assert call["positions"][row][-n:] == list(range(n)), call
+                else:
+                    assert call["ids"][row] == [generated[step - 1]], call
+                    assert call["positions"][row] == [n + step - 1], call
+
+
 def compare(engine, ids, mask, config, limit):
     model = engine.backend.model
     config.max_new_tokens = limit
@@ -231,6 +270,13 @@ def run(args):
     for limit in (1, 8):
         with stage(f"compare_{limit}"):
             compare(engine, ids, mask, config, limit)
+    if args.compare_batch:
+        short = backend.encode("The first eight")
+        if len(short[0]) >= len(ids):
+            raise ValueError("batch comparison requires a longer second prompt")
+        for limit in (1, 8):
+            with stage(f"fixed_batch_{limit}"):
+                compare_fixed_batch(engine, [short, (ids, mask)], limit)
     if args.compare_cache:
         if len(ids) < 3:
             raise ValueError("the three-token comparison needs at least three prompt tokens")
@@ -256,4 +302,5 @@ if __name__ == "__main__":
     parser.add_argument("--max-model-len", type=int, help="optional service window in tokens")
     parser.add_argument("--trust-local-tokenizer", action="store_true")
     parser.add_argument("--compare-cache", action="store_true")
+    parser.add_argument("--compare-batch", action="store_true")
     run(parser.parse_args())
