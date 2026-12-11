@@ -22,6 +22,8 @@ flowchart LR
 
 本版采用完整前缀重算、关闭 cache。下一版接入增量执行时，缓存句柄应归属于单个请求，在该请求结束时释放；后端提供创建和更新缓存的模型操作。共享后端可供多次 generate 使用。
 
+对读上游 commit `13148496dec601c2ccecb732ce9cc3c073c3e440` 的 `vllm/v1/worker/gpu/model_runner.py::load_model`：runner 委托 model_loader.load_model 构造模型，并把实例保存在 self.model。教学版沿用后端持有模型的方式，执行函数只使用已有 forward。[上一步的模型后端](../v0.1.0/02-real-model.md)
+
 ## 基线与复现
 
 开工时工作树干净，refs/heads/V0.3.0 的 reflog 记录从本地 main 创建。refs/heads/V0.2.0 和 refs/heads/main 都为 `16d45d3b6eb5180e4a39304807bf039b3696a58a`，v0.2.0 tag 指向同一提交。两个分支的生产代码和 UT 无差异。读过 Engine、TransformersBackend、load_model、GenerateTests 和 BudgetTests，复跑原有 11 项通过。沿用公开生成入口、后端、预算、EOS、trace 与 mask 断言，本步只从循环提取单步执行并明确分数表契约。
@@ -31,3 +33,5 @@ flowchart LR
 ```bash
 python -B -m unittest discover -s tests/unit -p test_execution.py -v
 ```
+
+Windows / Python 3.12 的实测结果为新增 2 项通过，连同历史回归共 13 项通过。步骤提交 `6772d2b`。

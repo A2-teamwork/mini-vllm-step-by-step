@@ -1,9 +1,11 @@
 import torch
 import transformers
 
+from .weights import load_weights
+
 
 class TransformersBackend:
-    def __init__(self, model_dir, *, device=None, trust_local_tokenizer=False):
+    def __init__(self, model_dir, *, device=None, trust_local_tokenizer=False, weight_aliases=None):
         options = {"local_files_only": True}
         config = transformers.AutoConfig.from_pretrained(model_dir, **options)
         self.max_model_len = config.get_text_config().max_position_embeddings
@@ -13,11 +15,7 @@ class TransformersBackend:
         self.tokenizer = transformers.AutoTokenizer.from_pretrained(
             model_dir, trust_remote_code=trust_local_tokenizer, **options
         )
-        placement = {} if device is None else {"device_map": {"": device}}
-        self.model = model_class.from_pretrained(
-            model_dir, config=config, dtype="auto", **placement, **options
-        )
-        self.model.eval()
+        self.model = load_weights(model_class, model_dir, config, device, weight_aliases)
         eos = self.model.generation_config.eos_token_id
         if eos is None:
             eos = self.tokenizer.eos_token_id

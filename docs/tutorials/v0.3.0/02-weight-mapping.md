@@ -1,0 +1,53 @@
+# 一张 6×4 的输出权重表怎样装入模型
+
+[上一课](01-model-execution.md)已经能检验“山水”两位置输入的 logits 形状。现在只改变模型目录中的一个名字：微型模型需要 `lm_head.weight`，快照将这张表保存为 `output.weight`。两者都是六行四列，每行对应一个候选 token。即使 forward 交出的 logits 形状正确，形状本身也无法说明加载的是哪张表。
+
+## 谁负责映射，谁搬运张量
+
+这张加载流程图从上向下读。旧版直接从 from_pretrained 得到模型；本版在同一次调用的前后各增加一个检查点。
+
+```mermaid
+flowchart TD
+  A["load_model 读取架构与 tokenizer"] --> B["若有别名：核对源键和目标唯一性"]
+  B --> C["Transformers 读取分片、转换权重并放置张量"]
+  C --> D{"加载报告有问题？"}
+  D -->|有| E["抛出带参数名的异常"]
+  D -->|无| F["返回 eval 模型，供原 forward 使用"]
+```
+
+调用者可传 `weight_aliases={"output.weight": "lm_head.weight"}`。左边是快照中的完整键，右边是模型参数名。教学层将精确名称转义并锚定，避免点号被当成通配符。它从 safetensors 索引或单文件头读取键名，检查源键存在，拒绝两个源键写入同一个目标，也拒绝链式重命名。没有显式别名时沿用库的原生加载映射。分片读取、模型专用的权重转换、dtype、设备放置和张量赋值均由库承担。[教学加载器](../../../mini_vllm/weights.py) · [接入模型后端的位置](../../../mini_vllm/transformers_backend.py)
+
+## 设计收益与代价
+
+调用方可以用原有的 generate 入口处理命名不同的兼容快照。教学层要求实际模型加载报告为空才交付模型。比如把输出矩阵裁成五行，库会报告目标键、收到的 [5,4] 与需要的 [6,4]。为取得这份结构化报告，加载器允许库临时构造模型，再将报告里的问题转成异常。因而错误形状的快照仍可能消耗部分加载时间与内存；显式别名冲突则在读入权重数据之前就能发现。该策略覆盖库报告的有效参数，模型库对权重绑定与模型特有转换的规则仍然生效。
+
+上游 vLLM commit `13148496dec601c2ccecb732ce9cc3c073c3e440` 的 `vllm/model_executor/models/utils.py::WeightsMapper.apply` 遍历 (name, tensor)，调用 _map_name_with_shard 后交付映射结果，可带分片标记。教学版只开放完整键的一对一别名。像专家矩阵的合并和拆分仍由模型库处理。
+
+## 在 CPU 上检验五种快照
+
+在 Linux / Python 3.10 环境按 `python -m pip install -r requirements.txt` 安装依赖。以下测试在临时目录中生成本地 tokenizer、GPT-2 配置和 safetensors 文件，走公开 load_model 入口，无需下载测试权重。[环境说明](../v0.1.0/04-test-environment.md) · [微型权重 UT](../../../tests/unit/test_weights.py)
+
+| 改变什么 | 检查什么 |
+|---|---|
+| 把 0 至 23 排成 [6,4]，存为 output.weight | 加载后的 lm_head.weight 逐元素精确相等；词嵌入按原名加载 |
+| 删除 transformer.ln_f.bias | missing_keys 中有完整名称 |
+| 添加 extra.weight | unexpected_keys 中有完整名称 |
+| 只保存 output.weight 的前五行 | mismatched_keys 中有 lm_head.weight 和两组形状 |
+| 同时存入 output.weight 和 lm_head.weight | 两个源键争用 lm_head.weight，构造模型前拒绝 |
+
+```bash
+python -B -m unittest discover -s tests/unit -p test_weights.py -v
+python -B -m unittest discover -s tests/unit -v
+```
+
+本课从 `6772d2b` 接续。完整 CPU 实测新增执行接口 2 项、权重 5 项、历史 11 项，共 18 项通过，失败 0、跳过 0。练习：将别名的源键拼错，观察错误是否发生在权重实际搬运前。
+
+## 单卡复现入口
+
+在已分配的空闲单卡上，从仓库根目录运行以下必验命令。Qwen3.6-35B-A3B 使用原生键名，仍须通过同一加载报告检查。环境和示例输入沿用[上一版](../v0.2.0/01-request-budget.md)：权重索引及 tokenizer.json 的 SHA-256 前缀为 `41b9356101eb`、`5f9e4d4901a9`，模型原生精度 BF16，26 个分片约 66.97 GiB，单卡需额外容纳激活和临时缓冲。
+
+```bash
+HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES="$ALLOCATED_GPU_UUID" python -B -m experiments.compare_single --model-dir "$MODEL_DIR" --max-model-len 14
+```
+
+预期对普通字符串 `The first eight prime numbers are` 编码一次得到 [760,1118,7810,9944,4947,513]。同一模型实例上，两端关闭缓存并使用贪心单束解码。对照时核对 1 步和 8 步的新增长度与每个 ID，要求完全一致；8 次实际输入长度应为 6 至 13，mask 与前缀逐步对齐。各阶段实测状态见[迭代记录](../../../CHANGELOG.md)。
