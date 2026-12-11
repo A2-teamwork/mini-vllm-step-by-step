@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from numbers import Integral
 
 from .execution import next_token_logits
@@ -9,6 +9,7 @@ class _Trace:
     new_ids: list[int]
     input_lengths: list[int]
     stop_reason: str
+    last_logits: list = field(default_factory=list)
 
 
 class Engine:
@@ -28,7 +29,7 @@ class Engine:
         trace = self._generate_ids(input_ids, attention_mask, max_new_tokens)
         return self.backend.decode(trace.new_ids)
 
-    def _generate_ids(self, input_ids, attention_mask, max_new_tokens):
+    def _generate_ids(self, input_ids, attention_mask, max_new_tokens, *, capture_logits=False):
         """Start from one unpadded request. Keep the caller's initial IDs intact."""
         prefix = list(input_ids)
         mask = list(attention_mask)
@@ -45,6 +46,9 @@ class Engine:
         for _ in range(max_new_tokens):
             trace.input_lengths.append(len(prefix))
             scores = next_token_logits(self.backend, prefix, mask)
+            if capture_logits:
+                # Snapshot only this row; a view would retain the full output tensor.
+                trace.last_logits.append(scores.tolist())
             token = int(scores.argmax().item())
             prefix.append(token)
             mask.append(1)
