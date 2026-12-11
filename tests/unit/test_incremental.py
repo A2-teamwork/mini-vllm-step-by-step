@@ -4,7 +4,11 @@ import weakref
 import numpy as np
 import torch
 from transformers import GPT2Config, GPT2LMHeadModel
+from transformers.models.qwen3_5_moe.modeling_qwen3_5_moe import (
+    torch_chunk_gated_delta_rule, torch_recurrent_gated_delta_rule,
+)
 
+from experiments.compare_single import check_gdn_kernels, compare_cached
 from mini_vllm import load_model
 from mini_vllm.transformers_backend import TransformersBackend
 from test_generate import ScriptedBackend
@@ -81,3 +85,23 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual((full.input_lengths, cached.input_lengths), ([3, 4, 5], [3, 1, 1]))
         self.assertEqual(cached.new_ids, full.new_ids)
         np.testing.assert_allclose(cached.last_logits, full.last_logits, atol=1e-5, rtol=1e-5)
+        compare_cached(engine, [1, 2, 1], [1, 1, 1], 3, torch.float32)
+
+    def test_gdn_outputs_and_final_state(self):
+        gen = torch.Generator().manual_seed(42)
+        shape = (1, 8, 2)
+        q, k, v = [torch.randn((*shape, 8), generator=gen).bfloat16() for _ in range(3)]
+        g = -torch.rand(shape, generator=gen)
+        beta = torch.rand(shape, generator=gen).bfloat16()
+        args = (q, k, v, g, beta)
+        check_gdn_kernels(torch_chunk_gated_delta_rule, torch_recurrent_gated_delta_rule, *args)
+
+        # Even matching outputs must fail if the last step corrupts the stored state.
+        def wrong_state(*inputs, **kwargs):
+            output, state = torch_recurrent_gated_delta_rule(*inputs, **kwargs)
+            if torch.equal(inputs[0], q[:, -1:]):
+                state = state + 1
+            return output, state
+
+        with self.assertRaisesRegex(AssertionError, "GDN final_state"):
+            check_gdn_kernels(torch_chunk_gated_delta_rule, wrong_state, *args)

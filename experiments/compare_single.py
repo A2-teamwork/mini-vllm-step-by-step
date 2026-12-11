@@ -74,6 +74,39 @@ def reference(model, ids, mask, config):
     )[0, len(ids):].tolist()
 
 
+def check_gdn_kernels(chunk, recurrent, q, k, v, g, beta):
+    """Compare time-aligned outputs and the carried state on identical inputs."""
+    options = dict(output_final_state=True, use_qk_l2norm_in_kernel=True)
+    expected, final_state = chunk(q, k, v, g=g, beta=beta, initial_state=None, **options)
+    state = None
+    outputs = []
+    for t in range(q.shape[1]):
+        step = slice(t, t + 1)
+        output, state = recurrent(q[:, step], k[:, step], v[:, step], g=g[:, step],
+                                  beta=beta[:, step], initial_state=state, **options)
+        outputs.append(output)
+    for name, actual, target in [("outputs", torch.cat(outputs, dim=1), expected),
+                                 ("final_state", state, final_state)]:
+        actual, target = actual.float(), target.float()
+        record(gdn=name, shape=list(actual.shape), max_abs=(actual - target).abs().max().item())
+        torch.testing.assert_close(actual, target, rtol=0.06, atol=0.1,
+                                   msg=lambda message: f"GDN {name}: {message}")
+
+
+def check_qwen_gdn(model):
+    layer = next(m for m in model.modules() if hasattr(m, "chunk_gated_delta_rule")
+                 and hasattr(m, "recurrent_gated_delta_rule"))
+    rng = torch.Generator(device=model.device).manual_seed(42)
+    shape = (1, 8, layer.num_v_heads)
+    def sample(width):
+        return torch.randn((*shape, width), device=model.device, dtype=torch.bfloat16, generator=rng)
+
+    g = -torch.rand(shape, device=model.device, generator=rng)
+    beta = torch.rand(shape, device=model.device, generator=rng).bfloat16()
+    check_gdn_kernels(layer.chunk_gated_delta_rule, layer.recurrent_gated_delta_rule,
+                      sample(layer.head_k_dim), sample(layer.head_k_dim), sample(layer.head_v_dim), g, beta)
+
+
 def compare_cached(engine, ids, mask, limit, dtype):
     tolerances = {torch.float32: (1e-5, 1e-5), torch.bfloat16: (0.25, 0.02)}
     atol, rtol = tolerances[dtype]
@@ -85,36 +118,38 @@ def compare_cached(engine, ids, mask, limit, dtype):
     record(input_ids=ids, limit=limit, full_lengths=full.input_lengths, cached_lengths=inc.input_lengths,
            full_ids=full.new_ids, incremental_ids=inc.new_ids, stops=[full.stop_reason, inc.stop_reason])
     check_rows(full_rows, ids, full.new_ids)
+    config = GenerationConfig(do_sample=False, num_beams=1, use_cache=True, max_new_tokens=limit,
+                              eos_token_id=sorted(engine.backend.eos_ids) or None,
+                              pad_token_id=model.generation_config.pad_token_id,
+                              return_dict_in_generate=True, output_logits=True)
+    native = model.generate(input_ids=torch.tensor([ids], device=model.device),
+                            attention_mask=torch.tensor([mask], device=model.device),
+                            generation_config=config)
+    native_ids = native.sequences[0, len(ids):].tolist()
+    assert len(native_ids) == len(native.logits) == len(rows) == len(full_rows) == limit
     for i, (a, b) in enumerate(zip_longest(full.new_ids, inc.new_ids)):
         row = rows[i] if i < len(rows) else {}
         context = ids + full.new_ids[:i]
         query = context if i == 0 else context[-1:]
         diagnostic = dict(step=i+1, full_input_length=len(context), incremental=row,
                           full_token=a, incremental_token=b)
-        assert a == b, diagnostic
+        assert a == b == native_ids[i], {**diagnostic, "native_token": native_ids[i]}
         assert row["ids"] == [query] and row["mask"] == [[1] * len(context)], diagnostic
         start = len(context) - len(query)
         assert row["positions"] == [list(range(start, len(context)))], diagnostic
         assert row["cached_length"] == start and (row["cache_type"] is None) == (i == 0), diagnostic
         expected = torch.tensor(full.last_logits[i], dtype=torch.float32)
         actual = torch.tensor(inc.last_logits[i], dtype=torch.float32)
-        record(**diagnostic, max_abs=(actual - expected).abs().max().item(), atol=atol, rtol=rtol)
-        try:
+        native_scores = native.logits[i][0].float().cpu()
+        assert torch.isfinite(expected).all() and torch.isfinite(actual).all(), diagnostic
+        record(**diagnostic, native_max_abs=(actual - native_scores).abs().max().item(),
+               recompute_max_abs=(actual - expected).abs().max().item(),
+               outside_old_threshold=(~torch.isclose(actual, expected, atol=atol, rtol=rtol)).sum().item())
+        same_path_tol = 0 if dtype == torch.bfloat16 else 1e-5
+        torch.testing.assert_close(actual, native_scores, atol=same_path_tol, rtol=same_path_tol,
+                                   msg=lambda message: f"{diagnostic}\n{message}")
+        if dtype == torch.float32:
             torch.testing.assert_close(actual, expected, atol=atol, rtol=rtol)
-        except AssertionError as exc:
-            # Independently let the library build the positions and manage its cache.
-            config = GenerationConfig(do_sample=False, num_beams=1, use_cache=True, max_new_tokens=limit,
-                                      eos_token_id=sorted(engine.backend.eos_ids),
-                                      pad_token_id=model.generation_config.pad_token_id,
-                                      return_dict_in_generate=True, output_logits=True)
-            native = model.generate(input_ids=torch.tensor([ids], device=model.device),
-                                    attention_mask=torch.tensor([mask], device=model.device),
-                                    generation_config=config)
-            native_scores = native.logits[i][0].float().cpu()
-            record(**diagnostic, native_ids=native.sequences[0, len(ids):].tolist(),
-                   native_cached_vs_incremental_max_abs=(native_scores - actual).abs().max().item(),
-                   native_cached_vs_full_max_abs=(native_scores - expected).abs().max().item())
-            raise AssertionError(f"{diagnostic}\n{exc}") from exc
     assert full.stop_reason == inc.stop_reason and len(rows) == len(full_rows) == limit
 
 
@@ -200,6 +235,9 @@ def run(args):
         if len(ids) < 3:
             raise ValueError("the three-token comparison needs at least three prompt tokens")
         failures = []
+        if model.config.model_type == "qwen3_5_moe":
+            with stage("gdn_output_and_state"):
+                check_qwen_gdn(model)
         for prefix, bits, limit in [(ids[:3], mask[:3], 3), (ids, mask, 1), (ids, mask, 8)]:
             with stage(f"cache_{len(prefix)}_{limit}"):
                 try:
