@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### v0.8.0 · 流式输出与请求取消（可发布）
+
+- 开工时 `refs/heads/v0.7.0` 与 `refs/heads/main` 均指向 `de5923bf38cb990e28504129706ed91fee217250`。项目环境复跑历史 CPU UT，46 项全部通过。原调度器在每步提交时追加 token、判定停止原因、清除请求缓存并归还运行槽及物理块。本版在同一提交点生成可见事件并处理取消。[基线与复现](docs/tutorials/v0.8.0/01-token-stream.md#基线与复现)
+- 第 01 课（`a8c2a81`）按请求从 1 编号并交付 token。EOS 也作为 token 交付，随后产生一个终止事件。两个交错请求的序号和 ID 各自与独立运行一致。完整回归 48 项通过。[流式教程](docs/tutorials/v0.8.0/01-token-stream.md) · [流式 UT](tests/unit/test_stream.py)
+- 第 02 课（`16aa977`）支持取消 FIFO 中的 A 和已交付一个 token 的 B。两者在同一步终结，B 的槽位与容量从下一步起可供 C 使用。完整回归 50 项通过。[取消教程](docs/tutorials/v0.8.0/02-cancel.md) · [取消 UT](tests/unit/test_cancel.py)
+- 第 03 课（`fdedd71`）以调度器提交锁确定先后。取消先登记时丢弃尚未提交的候选，EOS 或长度终止先提交时保留原原因。CPU 通过同步事件固定两种顺序，验证重复取消后终止事件和资源归还各一次，其他请求的输出与单跑一致。最终 Windows / Python 3.12.10 与 Linux / Python 3.10.12 各通过 52 项 CPU UT，失败 0、跳过 0。[竞争时序与复现](docs/tutorials/v0.8.0/03-commit-order.md)
+- 103 单 H20 使用同一 Qwen3.6-35B-A3B 实例。B 和 C 的流式新增 ID 分别为 `[3665,314,264]`、`[3065,567,1144]`，逐项等于非流式结果，各以 length 结束一次；读到 3665 时 B 仍在运行。在取消回放中 A 的 forward 次数为 0，B 只交付 3665。取消提交后空闲块恢复到 3、预留降到 0，C 从空缓存复用物理块 0、1 并生成相同的三个 ID。取消回放合计四次实际 forward，最后一个空闲步没有事件。[逐步资源与输出记录](docs/tutorials/v0.8.0/03-commit-order.md#用单卡重放流式交付和容量复用) · [同实例对照断言](experiments/compare_stream.py)
+
 ### v0.7.0 · 分块 KV 缓存（可发布）
 
 - 开工时 `refs/heads/v0.6.0` 与 `refs/heads/main` 均为 `0b80e25bb92c6165748488baa45c690510cf07fb`，实现及 UT 无差异。原调度器管理请求 ID、等待队列和运行槽，Request.cache 保存单请求缓存。本版将完整注意力的 K/V 按 token 分块，Qwen 的卷积和递推状态随请求保存。项目环境复跑历史 37 项全部通过。
