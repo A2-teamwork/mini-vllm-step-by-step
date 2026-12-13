@@ -19,12 +19,26 @@ class Request:
 
 
 @dataclass
+class TokenEvent:
+    request_id: str
+    index: int
+    token_id: int
+
+
+@dataclass
+class FinishedEvent:
+    request_id: str
+    reason: str
+
+
+@dataclass
 class Step:
     waiting: list[str]
     admitted: dict[str, int]
     forwards: list[list[str]]
     tokens: dict[str, int]
     released: dict[str, int]
+    events: list[TokenEvent | FinishedEvent] = field(default_factory=list)
 
 
 class Scheduler:
@@ -43,6 +57,11 @@ class Scheduler:
     def _budget(self, request):
         tokens = len(request.prompt_ids) + request.limit - 1 if request.limit else 0
         return self.pages.pool.blocks_for(tokens)
+
+    def stream(self):
+        """Yield committed events. A new model step starts after the prior batch is consumed."""
+        while self.waiting or any(self.slots):
+            yield from self.step().events
 
     def submit(self, request_id, prompt, max_new_tokens):
         if not isinstance(request_id, str) or not request_id or request_id in self._ids:
@@ -129,7 +148,7 @@ class Scheduler:
 
         for _ in admitted:
             self.waiting.popleft()
-        tokens, released = {}, {}
+        tokens, released, events = {}, {}, []
         for index, request in enumerate(slots):
             if request is None:
                 continue
@@ -139,6 +158,7 @@ class Scheduler:
                 token, request.cache = pending[rid]
                 tokens[rid] = token
                 request.new_ids.append(token)
+                events.append(TokenEvent(rid, len(request.new_ids), token))
                 if token in backend.eos_ids:
                     request.stop_reason = "eos"
             if request.stop_reason is None and len(request.new_ids) == request.limit:
@@ -150,6 +170,7 @@ class Scheduler:
                 request.cache = None
                 slots[index] = None
                 released[rid] = index
+                events.append(FinishedEvent(rid, request.stop_reason))
         self.slots = slots
         self.pages = pages
-        return Step([r.request_id for r in self.waiting], admitted, forwards, tokens, released)
+        return Step([r.request_id for r in self.waiting], admitted, forwards, tokens, released, events)
