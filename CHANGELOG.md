@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### v0.6.0 · 连续批调度（可发布）
+
+- 基线 `refs/heads/v0.5.0` 和开工时的 `refs/heads/main` 均为 `624dfde2c97b85751d4f4898d7f80804c3500139`，引擎与 UT 无差异。项目环境实测 30 项历史 CPU UT 全部通过。固定批次靠列表下标对应请求、输出和整批缓存行，新入口 `engine.scheduler(capacity)` 用请求 ID 跟踪输出，在步边界重新选择模型行。
+- [01 · 请求入队与状态转换](docs/tutorials/v0.6.0/01-request-state.md)（`d2ad0d5`）增加 FIFO、运行槽、逐步提交和可读取的完成结果。CPU 回归 32 项通过。
+- [02 · 解码中途接纳](docs/tutorials/v0.6.0/02-shared-decode.md)（`256c695`）给新请求独立 prefill，将已有请求的 KV、卷积与递推状态按成员组行并共享 decode。CPU 回归 34 项通过。
+- [03 · 完成退出与资源复用](docs/tutorials/v0.6.0/03-slot-reuse.md)（`3abbcc6`）在提交完成输出时释放该槽。CPU 中 B 在第 3 步以 EOS 5 结束，C 在第 4 步以空缓存进入槽 1，A 连续输出 `[2,1,2,1,2,1]`。[调度 UT](tests/unit/test_scheduler.py) 同时覆盖释放次数、失败重试、缓存内容与微型 GPT-2 的实际生成结果。
+- CPU 必验命令 `CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -v`。Windows / Python 3.12.10 和 Linux / Python 3.10.12 各通过 37 项（历史 30、新增 7），失败 0、跳过 0。
+- 103 空闲单张 H20 离线加载 Qwen3.6-35B-A3B 一次，1,026 个 BF16 参数张量和 3 个 FP32 buffer 均驻留在 cuda:0。无缓存 1/8 步历史对照通过。新增 `--compare-schedule` 逐请求对照调度结果，A/B/C 分别生成 6/2/2 个 ID，10 个 ID 全部相同，三条停止原因均为 length。B 使用两步额度固定结束时刻。第 3 步 A/B 实际共享一次双行 decode，C 等待；第 4 步 C 空缓存入槽，第 5 步 A/C 共享 decode。六个逻辑步实际执行八次 forward。固定输入、逐步输出、显存与复现命令见第三课。[真机断言](experiments/compare_schedule.py)
+
 ### v0.5.0 · 变长固定批处理（可发布）
 
 - 开工时 `refs/heads/v0.4.0` 与 `refs/heads/main` 均为 `c226b53750517a045b7a5e1bdbe767ad812d9fe6`，引擎与 UT 无差异。该提交保留了 `3a5f8fd` 之后七篇教程的修改。Windows / Python 3.12.10 项目环境先通过 24 项历史 CPU UT。
