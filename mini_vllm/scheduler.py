@@ -3,6 +3,7 @@
 from collections import deque
 from dataclasses import dataclass, field
 from numbers import Integral
+from threading import Lock
 
 from .execution import last_positions
 
@@ -49,6 +50,8 @@ class Scheduler:
         self.slots = [None] * int(capacity)
         self.waiting = deque()
         self._ids = set()
+        self._step_lock = Lock()
+        self._commit_lock = Lock()
         self._live = set()
         self._cancelled = set()
         self.pages = None
@@ -66,24 +69,28 @@ class Scheduler:
             yield from self.step().events
 
     def submit(self, request_id, prompt, max_new_tokens):
-        if not isinstance(request_id, str) or not request_id or request_id in self._ids:
+        if not isinstance(request_id, str) or not request_id:
             raise ValueError("expected a unique nonempty request ID")
         ids, mask = self.engine.backend.encode(prompt)
         self.engine._validate_request(ids, mask, max_new_tokens)
         request = Request(request_id, list(ids), int(max_new_tokens))
         if self.pages is not None and self._budget(request) > self.pages.pool.num_blocks:
             raise ValueError("request exceeds total KV block capacity")
-        self.waiting.append(request)
-        self._ids.add(request_id)
-        self._live.add(request_id)
+        with self._commit_lock:
+            if request_id in self._ids:
+                raise ValueError("expected a unique nonempty request ID")
+            self.waiting.append(request)
+            self._ids.add(request_id)
+            self._live.add(request_id)
         return request
 
     def cancel(self, request_id):
         """Queue cancellation; True means this is the first accepted intent."""
-        if request_id not in self._live or request_id in self._cancelled:
-            return False
-        self._cancelled.add(request_id)
-        return True
+        with self._commit_lock:
+            if request_id not in self._live or request_id in self._cancelled:
+                return False
+            self._cancelled.add(request_id)
+            return True
 
     def _finish(self, request, reason, events):
         request.status = "finished"
@@ -117,9 +124,14 @@ class Scheduler:
 
     def step(self):
         """Select from the FIFO, execute, then commit; new capacity opens next step."""
+        with self._step_lock:
+            return self._step()
+
+    def _step(self):
         slots = self.slots.copy()
-        cancelling = self._cancelled.copy()
-        arrivals = (r for r in self.waiting if r.request_id not in cancelling)
+        with self._commit_lock:
+            cancelling = self._cancelled.copy()
+            arrivals = iter([r for r in self.waiting if r.request_id not in cancelling])
         admitted = {}
         pages = self.pages.begin_step() if self.pages is not None else None
         if pages is not None:
@@ -165,6 +177,10 @@ class Scheduler:
             pending.update(zip(members, self._decode(decoding, pages), strict=True))
             forwards.append(members)
 
+        with self._commit_lock:
+            return self._commit(slots, pages, admitted, pending, forwards)
+
+    def _commit(self, slots, pages, admitted, pending, forwards):
         tokens, released, events = {}, {}, []
         waiting = deque()
         for request in self.waiting:
@@ -187,7 +203,7 @@ class Scheduler:
                 tokens[rid] = token
                 request.new_ids.append(token)
                 events.append(TokenEvent(rid, len(request.new_ids), token))
-                if token in backend.eos_ids:
+                if token in self.engine.backend.eos_ids:
                     request.stop_reason = "eos"
             if request.stop_reason is None and len(request.new_ids) == request.limit:
                 request.stop_reason = "length"

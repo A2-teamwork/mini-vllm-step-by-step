@@ -285,6 +285,10 @@ def run(args):
             with stage("paged_schedule"):
                 paged = compare_schedule(engine, paged=True)
                 assert paged == continuous, (paged, continuous)
+    if args.compare_stream:
+        from experiments.compare_stream import compare_stream
+        with stage("stream_cancel_reuse"):
+            compare_stream(engine)
     if args.compare_cache:
         if len(ids) < 3:
             raise ValueError("the three-token comparison needs at least three prompt tokens")
@@ -313,4 +317,5 @@ if __name__ == "__main__":
     parser.add_argument("--compare-batch", action="store_true")
     parser.add_argument("--compare-schedule", action="store_true")
     parser.add_argument("--compare-pages", action="store_true")
+    parser.add_argument("--compare-stream", action="store_true")
     run(parser.parse_args())
