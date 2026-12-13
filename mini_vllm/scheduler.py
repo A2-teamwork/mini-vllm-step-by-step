@@ -49,6 +49,8 @@ class Scheduler:
         self.slots = [None] * int(capacity)
         self.waiting = deque()
         self._ids = set()
+        self._live = set()
+        self._cancelled = set()
         self.pages = None
         if num_blocks is not None:
             from .paged_kv import PagedKV
@@ -73,7 +75,23 @@ class Scheduler:
             raise ValueError("request exceeds total KV block capacity")
         self.waiting.append(request)
         self._ids.add(request_id)
+        self._live.add(request_id)
         return request
+
+    def cancel(self, request_id):
+        """Queue cancellation; True means this is the first accepted intent."""
+        if request_id not in self._live or request_id in self._cancelled:
+            return False
+        self._cancelled.add(request_id)
+        return True
+
+    def _finish(self, request, reason, events):
+        request.status = "finished"
+        request.stop_reason = reason
+        request.cache = None
+        self._live.remove(request.request_id)
+        self._cancelled.discard(request.request_id)
+        events.append(FinishedEvent(request.request_id, reason))
 
     def _decode(self, requests, pages):
         backend = self.engine.backend
@@ -100,7 +118,8 @@ class Scheduler:
     def step(self):
         """Select from the FIFO, execute, then commit; new capacity opens next step."""
         slots = self.slots.copy()
-        arrivals = iter(self.waiting)
+        cancelling = self._cancelled.copy()
+        arrivals = (r for r in self.waiting if r.request_id not in cancelling)
         admitted = {}
         pages = self.pages.begin_step() if self.pages is not None else None
         if pages is not None:
@@ -123,7 +142,7 @@ class Scheduler:
         pending, forwards, decoding = {}, [], []
         backend = self.engine.backend
         for request in slots:
-            if request is None or request.limit == 0:
+            if request is None or request.limit == 0 or request.request_id in cancelling:
                 continue
             if request.cache is not None:
                 decoding.append(request)
@@ -146,15 +165,24 @@ class Scheduler:
             pending.update(zip(members, self._decode(decoding, pages), strict=True))
             forwards.append(members)
 
-        for _ in admitted:
-            self.waiting.popleft()
         tokens, released, events = {}, {}, []
+        waiting = deque()
+        for request in self.waiting:
+            if request.request_id in admitted:
+                continue
+            if request.request_id in self._cancelled:
+                self._finish(request, "cancelled", events)
+            else:
+                waiting.append(request)
+        self.waiting = waiting
         for index, request in enumerate(slots):
             if request is None:
                 continue
             rid = request.request_id
             request.status = "running"
-            if rid in pending:
+            if rid in self._cancelled:
+                request.stop_reason = "cancelled"
+            elif rid in pending:
                 token, request.cache = pending[rid]
                 tokens[rid] = token
                 request.new_ids.append(token)
@@ -166,11 +194,9 @@ class Scheduler:
             if request.stop_reason is not None:
                 if pages is not None:
                     pages.release(rid)
-                request.status = "finished"
-                request.cache = None
+                self._finish(request, request.stop_reason, events)
                 slots[index] = None
                 released[rid] = index
-                events.append(FinishedEvent(rid, request.stop_reason))
         self.slots = slots
         self.pages = pages
         return Step([r.request_id for r in self.waiting], admitted, forwards, tokens, released, events)
