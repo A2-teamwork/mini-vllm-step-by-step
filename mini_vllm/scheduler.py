@@ -46,6 +46,18 @@ class Scheduler:
         self._ids.add(request_id)
         return request
 
+    def _decode(self, requests):
+        backend = self.engine.backend
+        lengths = [len(r.prompt_ids) + len(r.new_ids) for r in requests]
+        width = max(lengths)
+        queries = [[r.new_ids[-1]] for r in requests]
+        masks = [[0] * (width - n) + [1] * n for n in lengths]
+        positions = [[n - 1] for n in lengths]
+        cache = backend.merge_cache_rows([r.cache for r in requests])
+        logits, cache = backend.forward_cached(queries, masks, positions, cache)
+        tokens = last_positions(logits, len(requests), 1).argmax(-1).tolist()
+        return zip(tokens, backend.split_cache_rows(cache, lengths), strict=True)
+
     def step(self):
         """Select from the FIFO, execute, then commit; new capacity opens next step."""
         slots = self.slots.copy()
@@ -60,20 +72,27 @@ class Scheduler:
                 admitted[request.request_id] = index
 
         # Stage outputs before changing the queue or committed request states.
-        pending, forwards = {}, []
+        # The decode backend packs independent storage, including singleton batches.
+        pending, forwards, decoding = {}, [], []
         backend = self.engine.backend
         for request in slots:
             if request is None or request.status == "finished" or request.limit == 0:
                 continue
-            length = len(request.prompt_ids) + len(request.new_ids)
-            ids = request.prompt_ids if request.cache is None else request.new_ids[-1:]
-            positions = list(range(length - len(ids), length))
-            logits, cache = backend.forward_cached([ids], [[1] * length], [positions], request.cache)
+            if request.cache is not None:
+                decoding.append(request)
+                continue
+            ids = request.prompt_ids
+            logits, cache = backend.forward_cached([ids], [[1] * len(ids)], [list(range(len(ids)))], None)
             if cache is None:
                 raise ValueError("prefill returned no cache")
             token = int(last_positions(logits, 1, len(ids))[0].argmax().item())
             pending[request.request_id] = token, cache
             forwards.append([request.request_id])
+        if decoding:
+            members = [r.request_id for r in decoding]
+            pending.update(zip(members, self._decode(decoding), strict=True))
+            forwards.append(members)
+
         for _ in admitted:
             self.waiting.popleft()
         tokens, released = {}, {}

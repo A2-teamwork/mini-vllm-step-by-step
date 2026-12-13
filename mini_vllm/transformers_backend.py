@@ -1,10 +1,14 @@
 import torch
 import transformers
 
+from .cache_rows import merge_cache_rows, split_cache_rows
 from .weights import load_weights
 
 
 class TransformersBackend:
+    merge_cache_rows = staticmethod(merge_cache_rows)
+    split_cache_rows = staticmethod(split_cache_rows)
+
     def __init__(self, model_dir, *, device=None, trust_local_tokenizer=False, weight_aliases=None):
         options = {"local_files_only": True}
         config = transformers.AutoConfig.from_pretrained(model_dir, **options)
