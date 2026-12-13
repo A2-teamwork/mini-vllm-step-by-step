@@ -277,10 +277,14 @@ def run(args):
         for limit in (1, 8):
             with stage(f"fixed_batch_{limit}"):
                 compare_fixed_batch(engine, [short, (ids, mask)], limit)
-    if args.compare_schedule:
+    if args.compare_schedule or args.compare_pages:
         from experiments.compare_schedule import compare_schedule
         with stage("continuous_batch"):
-            compare_schedule(engine)
+            continuous = compare_schedule(engine)
+        if args.compare_pages:
+            with stage("paged_schedule"):
+                paged = compare_schedule(engine, paged=True)
+                assert paged == continuous, (paged, continuous)
     if args.compare_cache:
         if len(ids) < 3:
             raise ValueError("the three-token comparison needs at least three prompt tokens")
@@ -308,4 +312,5 @@ if __name__ == "__main__":
     parser.add_argument("--compare-cache", action="store_true")
     parser.add_argument("--compare-batch", action="store_true")
     parser.add_argument("--compare-schedule", action="store_true")
+    parser.add_argument("--compare-pages", action="store_true")
     run(parser.parse_args())

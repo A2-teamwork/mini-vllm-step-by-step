@@ -2,10 +2,12 @@ import torch
 import transformers
 
 from .cache_rows import merge_cache_rows, split_cache_rows
+from .paged_attention import forward_paged
 from .weights import load_weights
 
 
 class TransformersBackend:
+    forward_paged = forward_paged
     merge_cache_rows = staticmethod(merge_cache_rows)
     split_cache_rows = staticmethod(split_cache_rows)
 

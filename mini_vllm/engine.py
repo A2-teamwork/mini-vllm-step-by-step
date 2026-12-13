@@ -29,10 +29,10 @@ class Engine:
         trace = self._generate_ids(input_ids, attention_mask, max_new_tokens)
         return self.backend.decode(trace.new_ids)
 
-    def scheduler(self, capacity):
+    def scheduler(self, capacity, *, num_blocks=None, block_size=16):
         """Create a synchronous, independently driven continuous batch."""
         from .scheduler import Scheduler
-        return Scheduler(self, capacity)
+        return Scheduler(self, capacity, num_blocks=num_blocks, block_size=block_size)
 
     def _validate_request(self, prefix, mask, max_new_tokens):
         if not prefix or len(prefix) != len(mask) or any(bit != 1 for bit in mask):

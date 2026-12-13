@@ -1,5 +1,7 @@
 """Layer-local K/V tensors addressed through request-owned block tables."""
 
+from copy import copy
+
 import torch
 
 from .block_pool import BlockPool
@@ -10,6 +12,17 @@ class PagedKV:
         self.pool = BlockPool(num_blocks, block_size)
         self.layers = {}
         self.lengths = {}
+
+    def begin_step(self):
+        # Appends only touch positions beyond committed lengths. Metadata is
+        # private until every forward succeeds; released blocks are reused next step.
+        stage = copy(self)
+        stage.pool = copy(self.pool)
+        stage.pool.free = self.pool.free.copy()
+        stage.pool.tables = self.pool.tables.copy()
+        stage.layers = self.layers.copy()
+        stage.lengths = self.lengths.copy()
+        return stage
 
     def _spans(self, rid, start, end):
         size = self.pool.block_size
