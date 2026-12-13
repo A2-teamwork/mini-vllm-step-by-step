@@ -29,6 +29,11 @@ class Engine:
         trace = self._generate_ids(input_ids, attention_mask, max_new_tokens)
         return self.backend.decode(trace.new_ids)
 
+    def scheduler(self, capacity):
+        """Create a synchronous, independently driven continuous batch."""
+        from .scheduler import Scheduler
+        return Scheduler(self, capacity)
+
     def _validate_request(self, prefix, mask, max_new_tokens):
         if not prefix or len(prefix) != len(mask) or any(bit != 1 for bit in mask):
             raise ValueError("expected a nonempty, unpadded prompt with a matching mask")
