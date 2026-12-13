@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### v0.9.0 · 服务入口、端到端回放与基准（可发布）
+
+- 开工时 `refs/heads/v0.8.0` 与 `refs/heads/main` 均为 `7ed7f4947807c6625a197113af6f843f2b0b5ed0`。调度器实现与 UT 相同，项目环境复跑历史 52 项全部通过。
+- 第 01 课（`8efc1c9`）通过本机 HTTP 暴露提交、逐事件拉取和取消。独立客户端和服务进程回放微型 GPT-2 的 B、C、A 场景，事件逐项等于直接调度。A 零输出取消，B 保留 [3]，C 以 length 完成 [2,3,3]，回放退出码 0。完整 CPU 回归通过 54 项。[协议、启动命令与轨迹](docs/tutorials/v0.9.0/01-service.md) · [服务 UT](tests/unit/test_service.py)
+- 第 02 课（`e716bf0`）在服务端接收请求、客户端读到首个 token 和终态时使用同机单调时钟计时。可控时钟 UT 核验 125 ms、8 token / 2 s = 4 token/s、零输出取消无 TTFT。最终 Windows / Python 3.12.10 与 Linux / Python 3.10.12 各通过完整 56 项，失败 0、跳过 0。[指标教程](docs/tutorials/v0.9.0/02-metrics.md) · [指标 UT](tests/unit/test_metrics.py)
+- F04 在 `dbe3f5c` 冻结了公开接口、Linux 依赖锁、含 26 个权重分片在内的 37 个模型文件 SHA-256、固定输入、上游 commit、覆盖范围及逐项判据。独立读者的干净环境复现安排在 v1.0.0。[冻结清单](docs/acceptance/v1.0.0.md)
+- 冻结后在 103 空闲单 H20 以 Qwen3.6-35B-A3B 重跑验收。同实例无缓存 1/8 步对照通过，经真实 HTTP 预热 1 轮、测量 3 轮。每轮 B [3665] 后取消、A 排队取消、C 完成 [3065,567,1144]，每请求唯一终态。6 个有效 TTFT 样本均值 431.498 ms，12 个输出 / 1.733984773 s = 6.920 token/s，峰值 allocated/reserved 为 70,541,785,088 / 72,754,397,184 字节，退出码 0。[纳秒级原始数据](docs/acceptance/v0.9.0-h20.jsonl) · [基准代码](experiments/benchmark_service.py)
+
 ### v0.8.0 · 流式输出与请求取消（可发布）
 
 - 开工时 `refs/heads/v0.7.0` 与 `refs/heads/main` 均指向 `de5923bf38cb990e28504129706ed91fee217250`。项目环境复跑历史 CPU UT，46 项全部通过。原调度器在每步提交时追加 token、判定停止原因、清除请求缓存并归还运行槽及物理块。本版在同一提交点生成可见事件并处理取消。[基线与复现](docs/tutorials/v0.8.0/01-token-stream.md#基线与复现)
