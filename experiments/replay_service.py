@@ -17,7 +17,7 @@ def post(connection, path, body):
     return data
 
 
-def replay(port, prefix=""):
+def replay(port, prefix="", metrics=None):
     connection = HTTPConnection("127.0.0.1", port, timeout=120)
     events = []
     try:
@@ -25,10 +25,14 @@ def replay(port, prefix=""):
             key = prefix + rid
             ack = post(connection, "/requests", {"request_id": key, "prompt": prompt, "max_new_tokens": 3})
             assert ack["request_id"] == key
+            if metrics is not None:
+                metrics.receive(key, ack["received_ns"])
         while True:
             event = post(connection, "/events/next", {})["event"]
             if event is None:
                 break
+            if metrics is not None:
+                metrics.deliver(event)
             events.append(event)
             if len(events) == 1:
                 assert event["request_id"] == prefix + "B" and event["index"] == 1

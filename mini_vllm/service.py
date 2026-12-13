@@ -5,6 +5,7 @@ import json
 from collections import deque
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from time import monotonic_ns
 
 from . import load_model
 
@@ -28,6 +29,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 1048576:
                 raise ValueError("expected a JSON object of up to 1 MiB")
             body = json.loads(self.rfile.read(length))
+            received_ns = monotonic_ns()
             if not isinstance(body, dict):
                 raise ValueError("expected a JSON object")
             if self.path == "/requests":
@@ -35,7 +37,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("expected a text prompt")
                 request = self.server.scheduler.submit(
                     body["request_id"], body["prompt"], body["max_new_tokens"])
-                response = {"request_id": request.request_id}
+                response = {"request_id": request.request_id, "received_ns": received_ns}
             elif self.path == "/cancel":
                 rid = body["request_id"]
                 if not isinstance(rid, str):

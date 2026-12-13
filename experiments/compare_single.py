@@ -289,6 +289,9 @@ def run(args):
         from experiments.compare_stream import compare_stream
         with stage("stream_cancel_reuse"):
             compare_stream(engine)
+    if args.compare_service:
+        from experiments.benchmark_service import benchmark
+        benchmark(engine)
     if args.compare_cache:
         if len(ids) < 3:
             raise ValueError("the three-token comparison needs at least three prompt tokens")
@@ -318,4 +321,5 @@ if __name__ == "__main__":
     parser.add_argument("--compare-schedule", action="store_true")
     parser.add_argument("--compare-pages", action="store_true")
     parser.add_argument("--compare-stream", action="store_true")
+    parser.add_argument("--compare-service", action="store_true")
     run(parser.parse_args())
