@@ -91,6 +91,36 @@ class SchedulerTests(unittest.TestCase):
             ref = self.engine._generate_ids(ids, [1] * len(ids), request.limit)
             self.assertEqual((request.new_ids, request.stop_reason), (ref.new_ids, ref.stop_reason))
 
+    def test_release_once_and_reuse_without_old_history(self):
+        a = self.sched.submit("A", "山", 6)
+        events = [self.sched.step()]
+        b = self.sched.submit("B", "水水", 4)
+        events.append(self.sched.step())
+        c = self.sched.submit("C", "清", 2)
+        events.append(self.sched.step())
+        self.assertEqual((events[-1].waiting, b.cache, c.status), (["C"], None, "waiting"))
+        events.append(self.sched.step())
+        self.assertEqual((events[-1].admitted, self.backend.calls[-2]), ({"C": 1}, (True, [[3]])))
+        events.extend([self.sched.step(), self.sched.step(), self.sched.step()])
+        self.assertEqual([e.released for e in events], [{}, {}, {"B": 1}, {}, {"C": 1}, {"A": 0}, {}])
+        self.assertEqual([e.forwards for e in events[3:]], [[["C"], ["A"]], [["A", "C"]], [["A"]], []])
+        self.assertEqual([e.tokens["A"] for e in events[:6]], [2, 1, 2, 1, 2, 1])
+        for r in [a, b, c]:
+            self.assertIsNone(r.cache)
+            ref = self.engine._generate_ids(r.prompt_ids, [1] * len(r.prompt_ids), r.limit)
+            self.assertEqual((r.new_ids, r.stop_reason), (ref.new_ids, ref.stop_reason))
+        self.assertEqual(self.sched.slots, [None, None])
+
+    def test_failed_step_is_retryable(self):
+        a = self.sched.submit("A", "山", 3)
+        self.sched.step()
+        b = self.sched.submit("B", "水水", 4)
+        with patch.object(self.backend, "split_cache_rows", side_effect=RuntimeError("decode failed")):
+            with self.assertRaisesRegex(RuntimeError, "decode failed"):
+                self.sched.step()
+        self.assertEqual((a.cache, a.new_ids, b.status, list(self.sched.waiting)), ([[1]], [2], "waiting", [b]))
+        self.assertEqual(self.sched.step().tokens, {"A": 1, "B": 2})
+
     def test_hybrid_cache_roundtrip(self):
         cfg = SimpleNamespace(layer_types=["linear_attention", "full_attention"], num_hidden_layers=2)
         caches = []
@@ -110,3 +140,23 @@ class SchedulerTests(unittest.TestCase):
                 torch.testing.assert_close(tensor, getattr(original, field)[layer])
                 self.assertNotEqual(tensor.untyped_storage().data_ptr(),
                                     getattr(packed, field)[layer].untyped_storage().data_ptr())
+
+    def test_tiny_transformer_dynamic_rows(self):
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(42)
+            backend = TransformersBackend.__new__(TransformersBackend)
+            backend.model = GPT2LMHeadModel(GPT2Config(n_layer=2, n_head=2, n_embd=16,
+                                                       vocab_size=6, n_positions=12)).eval()
+        backend.encode = self.backend.encode
+        backend.eos_ids = set()
+        engine = load_model(None, backend=backend, max_model_len=12)
+        sched = engine.scheduler(2)
+        requests = []
+        specs = [("A", "山", 6), ("B", "水水水", 2), ("C", "清", 2)]
+        for step in range(6):
+            if step < 3:
+                requests.append(sched.submit(*specs[step]))
+            sched.step()
+        for r in requests:
+            ref = engine._generate_ids(r.prompt_ids, [1] * len(r.prompt_ids), r.limit)
+            self.assertEqual((r.new_ids, r.stop_reason), (ref.new_ids, ref.stop_reason))

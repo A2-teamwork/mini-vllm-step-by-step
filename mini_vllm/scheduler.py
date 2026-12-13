@@ -76,7 +76,7 @@ class Scheduler:
         pending, forwards, decoding = {}, [], []
         backend = self.engine.backend
         for request in slots:
-            if request is None or request.status == "finished" or request.limit == 0:
+            if request is None or request.limit == 0:
                 continue
             if request.cache is not None:
                 decoding.append(request)
@@ -97,7 +97,7 @@ class Scheduler:
             self.waiting.popleft()
         tokens, released = {}, {}
         for index, request in enumerate(slots):
-            if request is None or request.status == "finished":
+            if request is None:
                 continue
             rid = request.request_id
             request.status = "running"
@@ -112,10 +112,7 @@ class Scheduler:
             if request.stop_reason is not None:
                 request.status = "finished"
                 request.cache = None
-        if all(r is None or r.status == "finished" for r in slots):
-            for index, request in enumerate(slots):
-                if request is not None:
-                    released[request.request_id] = index
-                    slots[index] = None
+                slots[index] = None
+                released[rid] = index
         self.slots = slots
         return Step([r.request_id for r in self.waiting], admitted, forwards, tokens, released)
