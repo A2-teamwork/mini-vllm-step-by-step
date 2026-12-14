@@ -1,0 +1,60 @@
+test_all_eos_releases_batch_after_one_forward (test_batch.BatchTests) ... ok
+test_first_eos_and_length_in_both_orders (test_batch.BatchTests) ... ok
+test_logits_shape_and_last_valid_column (test_batch.BatchTests) ... ok
+test_padded_prefill_and_cached_decode (test_batch.BatchTests) ... ok
+test_tiny_model_matches_single (test_batch.BatchTests) ... ok
+test_zero_and_rejected_batches_do_no_forward (test_batch.BatchTests) ... ok
+test_exclusive_growth_and_reuse (test_block_pool.PoolTests) ... ok
+test_failed_growth_is_atomic (test_block_pool.PoolTests) ... ok
+test_cancel_during_last_forward_wins_before_commit (test_cancel.CancelTests) ... ok
+test_cancel_waiting_and_running_then_reuse (test_cancel.CancelTests) ... ok
+test_committed_eos_or_length_survives_late_cancel (test_cancel.CancelTests) ... ok
+test_waiting_cancel_skips_fifo_head (test_cancel.CancelTests) ... ok
+test_invalid_logits_at_forward_boundary (test_execution.ExecutionTests) ... ok
+test_previous_request_traces (test_execution.ExecutionTests) ... ok
+test_eight_full_prefixes (test_generate.GenerateTests) ... ok
+test_first_step_eos (test_generate.GenerateTests) ... ok
+test_last_position_and_new_text (test_generate.GenerateTests) ... ok
+test_empty_generation_allocates_no_cache (test_incremental.IncrementalTests) ... ok
+test_first_eos_then_independent_request (test_incremental.IncrementalTests) ... ok
+test_gdn_outputs_and_final_state (test_incremental.IncrementalTests) ... {"gdn": "outputs", "shape": [1, 8, 2, 8], "max_abs": 0.0}
+test_steps_and_release_on_length (test_incremental.IncrementalTests) ... ok
+test_transformers_fp32_cache (test_incremental.IncrementalTests) ... {"side": "recompute", "step": 1, "ids": [[1, 2, 1]], "positions": null, "cache_type": null, "cached_length": 0, "mask_shape": [1, 3], "mask_type": "Tensor", "mask": [[1, 1, 1]]}
+test_cancelled_prefix_counts_and_queued_cancel_has_no_ttft (test_metrics.MetricTests) ... ok
+test_ttft_and_tokens_per_second (test_metrics.MetricTests) ... ok
+test_noncontiguous_addresses_and_reuse (test_paged_kv.KVTests) ... ok
+test_one_write_crosses_blocks_and_layers_have_independent_lengths (test_paged_kv.KVTests) ... ok
+test_early_eos_returns_blocks_immediately (test_paged_scheduler.PagedSchedulerTests) ... ok
+test_failure_after_page_write_can_retry (test_paged_scheduler.PagedSchedulerTests) ... ok
+test_impossible_request_rejected_before_queueing (test_paged_scheduler.PagedSchedulerTests) ... ok
+test_temporary_shortage_resolves_at_release (test_paged_scheduler.PagedSchedulerTests) ... ok
+test_timeline_noncontiguous_and_slot_reuse (test_paged_scheduler.PagedSchedulerTests) ... ok
+test_three_full_prefixes (test_recompute.RecomputeTests) ... ok
+test_count_encoded_special_token (test_request_budget.BudgetTests) ... ok
+test_eos_on_first_or_last_allowed_step (test_request_budget.BudgetTests) ... ok
+test_exact_fit (test_request_budget.BudgetTests) ... ok
+test_full_prompt_zero_budget (test_request_budget.BudgetTests) ... ok
+test_invalid_encoding (test_request_budget.BudgetTests) ... ok
+test_invalid_max_new_tokens (test_request_budget.BudgetTests) ... ok
+test_over_budget (test_request_budget.BudgetTests) ... ok
+test_service_window (test_request_budget.BudgetTests) ... ok
+test_failed_step_is_retryable (test_scheduler.SchedulerTests) ... ok
+test_hybrid_cache_roundtrip (test_scheduler.SchedulerTests) ... ok
+test_late_arrival_shares_real_decode_call (test_scheduler.SchedulerTests) ... ok
+test_release_once_and_reuse_without_old_history (test_scheduler.SchedulerTests) ... ok
+test_single_request_boundaries (test_scheduler.SchedulerTests) ... ok
+test_tiny_transformer_dynamic_rows (test_scheduler.SchedulerTests) ... ok
+test_validation_and_zero_budget (test_scheduler.SchedulerTests) ... ok
+test_cli_replay_matches_direct_commits (test_service.ServiceTests) ...
+test_invalid_submit_leaves_service_usable (test_service.ServiceTests) ... 127.0.0.1 - - [14/Dec/2026 09:01:57] "POST /requests HTTP/1.1" 400 -
+test_first_token_before_completion_and_interleaved_ids (test_stream.StreamTests) ... ok
+test_zero_budget_has_only_terminal_event (test_stream.StreamTests) ... ok
+test_alias_collision (test_weights.WeightTests) ... ok
+test_exact_alias_loads_tensor (test_weights.WeightTests) ...
+test_mismatched_shape (test_weights.WeightTests) ...
+test_missing_parameter (test_weights.WeightTests) ...
+test_unexpected_parameter (test_weights.WeightTests) ...
+Ran 56 tests in 3.650s
+OK
+
+[{"request_id": "B", "index": 1, "token_id": 3}, {"request_id": "C", "index": 1, "token_id": 2}, {"request_id": "A", "reason": "cancelled"}, {"request_id": "B", "reason": "cancelled"}, {"request_id": "C", "index": 2, "token_id": 3}, {"request_id": "C", "index": 3, "token_id": 3}, {"request_id": "C", "reason": "length"}]

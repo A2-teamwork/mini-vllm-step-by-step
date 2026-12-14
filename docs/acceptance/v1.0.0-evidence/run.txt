@@ -1,0 +1,108 @@
+env CUDA_VISIBLE_DEVICES= python -B -m unittest discover -s tests/unit -v
+env CUDA_VISIBLE_DEVICES= PYTHONPATH=tests/unit python -B -
+python -B -c import\ torch\,\ transformers\;\ print\(torch.__version__\,\ torch.version.cuda\,\ transformers.__version__\)\;\ assert\ torch.version.cuda\ ==\ \"12.8\"
+gpu_ready
+python -B -m experiments.compare_single --model-dir $MODEL_DIR --max-model-len 14 --compare-cache --compare-batch --compare-pages --compare-stream
+gpu_ready
+gpu_ready
+python -B -m experiments.compare_single --model-dir $MODEL_DIR --max-model-len 14 --compare-service
+gpu_ready
+gpu_ready
+python -B - $OUT
+
+cpu-replay.rc: 0
+cpu-replay.tee.rc: 0
+cpu.rc: 0
+cpu.tee.rc: 0
+mainline.rc: 0
+mainline.tee.rc: 0
+post-service-initial.rc: 0
+post-service-initial.tee.rc: 0
+post-service.rc: 0
+post-service.tee.rc: 0
+pre-mainline.rc: 0
+pre-mainline.tee.rc: 0
+pre-service-initial.rc: 1
+pre-service-initial.tee.rc: 0
+pre-service.rc: 0
+pre-service.tee.rc: 0
+reader-verification.rc: 0
+reader-verification.tee.rc: 0
+service.rc: 0
+service.tee.rc: 0
+setup.rc: 0
+snapshot.rc: 0
+software.rc: 0
+software.tee.rc: 0
+
+
+GPU checks (selected UUID)
+post-service-initial.log
+2026-12-14T01:05:30+00:00
+GPU-142d0394-260f-4540-2819-dec890caa9f7, NVIDIA H20, 580.159.03, 97871 MiB, 97622 MiB, 0 %
+post-service.log
+2026-12-14T01:05:32+00:00
+GPU-142d0394-260f-4540-2819-dec890caa9f7, NVIDIA H20, 580.159.03, 97871 MiB, 97622 MiB, 0 %
+pre-mainline.log
+2026-12-14T01:04:09+00:00
+GPU-142d0394-260f-4540-2819-dec890caa9f7, NVIDIA H20, 580.159.03, 97871 MiB, 97622 MiB, 0 %
+pre-service-initial.log
+2026-12-14T01:04:47+00:00
+GPU-142d0394-260f-4540-2819-dec890caa9f7, NVIDIA H20, 580.159.03, 97871 MiB, 97622 MiB, 7 %
+pre-service.log
+2026-12-14T01:05:03+00:00
+GPU-142d0394-260f-4540-2819-dec890caa9f7, NVIDIA H20, 580.159.03, 97871 MiB, 97622 MiB, 0 %
+
+Independent verification
+{"cpu_tests": 56, "failures": 0, "skipped": 0}
+{"native_equal_steps": 12, "gdn_max_abs": {"outputs": 1.52587890625e-05, "final_state": 2.086162567138672e-07}, "page_final_free": 8}
+{"round": 0, "warmup": true, "B_ms": 456.1555, "C_ms": 456.434535, "tokens": 4, "tokens_per_s": 6.717049429639967, "allocated_bytes": 70541785088, "reserved_bytes": 72754397184}
+{"round": 1, "warmup": false, "B_ms": 438.821138, "C_ms": 439.531521, "tokens": 4, "tokens_per_s": 6.981409760715619, "allocated_bytes": 70541785088, "reserved_bytes": 72754397184}
+{"round": 2, "warmup": false, "B_ms": 437.043359, "C_ms": 437.801745, "tokens": 4, "tokens_per_s": 7.027415455070846, "allocated_bytes": 70541785088, "reserved_bytes": 72754397184}
+{"round": 3, "warmup": false, "B_ms": 434.529944, "C_ms": 435.308367, "tokens": 4, "tokens_per_s": 7.056714592896601, "allocated_bytes": 70541785088, "reserved_bytes": 72754397184}
+
+SHA-256 of external original files
+c75ca8cf628c3cd64ede16c08c4ae17b23b3a7feff1259eb0ae4b803bd0d2275  checkout.log
+68729ac2ba0396101b6b37816c7be8a880b2b075425aa5369178dbbcfadf08dc  cpu-replay-check.py
+fccf60fe0dd8c27d8a485dba8524230d785c2131d0f1325809e07a5c56920651  cpu-replay-client.json
+7f1ba12c4afe24c88a1e5c97736b9f7b482c5ccf03397b404d96dc2dcc8bb8a5  cpu-replay.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  cpu-replay.rc
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  cpu-replay.tee.rc
+30382292ed6b4b1793566572d78617304e2de7232b503b688288a777dd0bb170  cpu.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  cpu.rc
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  cpu.tee.rc
+2c087847126b00c50f54d3dfa36b2a4949876c2d7d7223b78c0af62c1369a18b  installed.txt
+f87b468cb711beaa2e124d49a655270810f7f610ce7da15dcc51b33624f224ae  mainline.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  mainline.rc
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  mainline.tee.rc
+4f428cf5267da060b2aa03340e7b7cbe90e1a473867a4f8d0ae73e1629c586f1  pip-install.log
+9cfa4e2a7a5cbc12aa1bab9664ff3fbc8f5ac8d672af3587ede435919283142b  post-service-initial.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  post-service-initial.rc
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  post-service-initial.tee.rc
+e148739cfceb1e9a94118bec2a68cad36b932a167c76fd2f3039cd60c5131004  post-service.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  post-service.rc
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  post-service.tee.rc
+64cad7110697ba42922dc7b3ae934d9b982fbcd24541963165f7274cc342fc4a  pre-mainline.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  pre-mainline.rc
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  pre-mainline.tee.rc
+28c7672b5415b47c7cba7eae8314e9f1f6af9b3fec30e54cec524e31a6a6e1cb  pre-service-initial.log
+4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865  pre-service-initial.rc
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  pre-service-initial.tee.rc
+72b266593d75f7f00fed6f1a2bfd6212b81513c8411ddc53b9785b42968b3379  pre-service.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  pre-service.rc
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  pre-service.tee.rc
+336dca8db08db1f22b147c6006e1161b5a32e29ac7d841e01c4d1139a7575ff7  reader-commands.log
+66e587e37675720b7d6b0a628a0356f058c183c57e73d7714b2f2f78069c1668  reader-verification.log
+7e86e905eb6221eb64a4ee90086e8010a56c13791fb8be5a706e9ab7717bba10  reader-verification.py
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  reader-verification.rc
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  reader-verification.tee.rc
+a0ce0595260d3d4ff84e68be8fafd8a8a8a7da0aec82e5b8306e3f7fe4e084da  service.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  service.rc
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  service.tee.rc
+48b18154599678211f7441f92f150ace5afa2db30d1256c73543151d1b577189  setup.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  setup.rc
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  snapshot.rc
+b08cb736f87a48770614c6fdc36c81ff427d6cc16c4b937d70762013c8453356  snapshot.txt
+dafd8edaf5a562af94e5e25f70fef53b32a003c779d364145ed71183a6433fac  software.log
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  software.rc
+9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa  software.tee.rc
