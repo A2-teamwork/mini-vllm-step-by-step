@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### v1.0.0 · 干净环境独立复现（可发布）
+## v1.0.0 · 2026-12-14 · 稳定版
 
 - 2026-12-14，独立执行者 Codex `/root/independent_reader` 验收候选 `0eda40dc204c3072c01c40124f9e93120d06097c`。全新 Linux checkout 和 Python 3.10.12 venv，59 项依赖与锁完全相同，模型 37 个文件 SHA-256 全部通过。[复现教程](docs/tutorials/v1.0.0/01-independent-reproduction.md)
 - 禁用 CUDA 后完整收集并通过历史 56 项 UT，失败 0、跳过 0。独立服务客户端的七个事件与直接调度完全一致。单 H20 上两条必验命令均退出 0，验证 1/8 步 IDs、12 步增量分数、批处理、分页与取消后复用。[逐项签收及日志](docs/acceptance/v1.0.0-signoff.md)
