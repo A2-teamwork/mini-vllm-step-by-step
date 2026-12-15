@@ -1,6 +1,10 @@
 # 调用方等了多久，两个运行槽交付了多少 token？
 
-从第一课 `8efc1c9` 的 B、C、A 回放出发。B 的首个 ID 触发取消，C 的首个 ID 此时已提交，但仍在服务队列里。若用 GPU forward 结束时间作为两者首个 token 的时间，会漏掉 C 等待客户端再次拉取的时间。
+[教程目录](../README.md) · v0.9.0 · 第 19 课　|　[源码：Metrics.report](../../../experiments/benchmark_service.py#L40) · [对应测试](../../../tests/unit/test_metrics.py#L7)
+
+[计时点与公式](#在调用链上放置三个时间点) · [手算与实测](#先手算再看真机) · [运行命令](#复现与检查)
+
+从[第 18 课](01-service.md#逐步回放)（提交 `8efc1c9`） 的 B、C、A 回放出发。B 的首个 ID 触发取消，C 的首个 ID 此时已提交，但仍在服务队列里。若用 GPU forward 结束时间作为两者首个 token 的时间，会漏掉 C 等待客户端再次拉取的时间。
 
 ## 在调用链上放置三个时间点
 
@@ -63,3 +67,7 @@ HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES="$ALLOCATED_GPU_UUID" python -B -m experim
 ```
 
 可把 CPU 用例的第一帧推迟到 10.250 秒，同时保持终止时刻为 12 秒，重新推导 TTFT 和吞吐各会怎样变化。正式复验使用冻结的原始口径和请求集。[终版验收清单](../../acceptance/v1.0.0.md)
+
+---
+
+[上一课：18 HTTP 协议与回放](01-service.md) · [教程目录](../README.md) · [下一课：20 独立复现与验收](../v1.0.0/01-independent-reproduction.md)

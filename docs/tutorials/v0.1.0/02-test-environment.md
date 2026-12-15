@@ -1,5 +1,9 @@
 # 运行附录 · 在独立环境中运行单卡示例
 
+[教程目录](../README.md) · v0.1.0 · 运行附录　|　[源码：run](../../../experiments/compare_single.py#L217) · [首次 CPU 测试](../../../tests/unit/test_generate.py#L33)
+
+[检出代码](#1-登录测试机准备同一版本的代码) · [虚拟环境](#2-创建并激活独立的-python-环境) · [安装依赖](#3-配置国内镜像安装并核对依赖) · [快照校验](#4-先跑-cpu-测试再离线核对模型快照) · [单卡对照](#5-复查单卡资源启动对照)
+
 以下命令使用 Linux、Python 3.10 和本地 Qwen3.6-35B-A3B 快照。首次搭建从项目目录开始；已有虚拟环境时可直接激活。
 
 ## 新增代码模块 · 环境准备后运行哪些检查
@@ -124,3 +128,7 @@ python -B -m experiments.compare_single --model-dir "$MODEL_DIR" 2>&1 | tee q36-
 ```
 
 脚本将绑定的卡作为 cuda:0 使用。在日志中查看 side、step、ids 和 mask_shape，可以沿每一步对应到引擎与后端之间的 forward 调用。模块关系和字段含义见[架构教程](01-single-request.md)。
+
+---
+
+[回到正文：01 单请求贪心生成](01-single-request.md) · [教程目录](../README.md) · [继续学习：02 请求预算与停止条件](../v0.2.0/01-request-budget.md)

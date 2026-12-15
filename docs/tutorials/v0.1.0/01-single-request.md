@@ -1,5 +1,9 @@
 # v0.1.0 · 单请求生成引擎的架构与数据流
 
+[教程目录](../README.md) · v0.1.0 · 第 01 课　|　[源码：Engine.generate](../../../mini_vllm/engine.py#L27) · [对应测试](../../../tests/unit/test_generate.py#L33) · [单卡附录](02-test-environment.md)
+
+[模块关系](#模块怎样连接) · [手算两步](#手算一次山水续写) · [运行示例](#自己运行这个例子再检查一次错误实现) · [真实后端](#从快照构造真实后端) · [上游对读](#与-vllm-源码对读)
+
 v0.1.0 从零实现单请求生成。假设调用方写下 `engine.generate("山水", 8)`。模型只会给出词表中每个候选 token 的分数。谁把文字变成模型输入？谁决定取哪个 token？为什么有时只调用两次模型就返回？本课用一个能手算的六词词表实现这次调用，再用相同的引擎解释 Qwen3.6-35B-A3B 的八步轨迹。
 
 ## 模块怎样连接
@@ -179,6 +183,8 @@ return self.model(
 
 ## 把六词例子换成真实模型
 
+这里沿用 v0.1.0 的全前缀重算。若用当前分支的真实后端运行下方 `generate`，引擎会默认使用[第 06 课的增量解码](../v0.4.0/02-incremental.md)；要核对下面列出的完整前缀，请用[附录中的对照脚本](02-test-environment.md#5-复查单卡资源启动对照)。
+
 同一套接口可以处理更大的词表。Qwen3.6-35B-A3B 将 `The first eight prime numbers are` 编码为 `[760,1118,7810,9944,4947,513]`。第一次 forward 有六个输入位置，词表分数的形状为 `[1,6,248320]`。循环取末位置，得到 ID 220；第二次输入于是为 `[760,1118,7810,9944,4947,513,220]`，mask 增至七位。到第八次调用时，输入已包含前七个新增 ID，长度为十三。这和“山水”例子共用一次追加操作，差别只在后端如何取得下一张分数表。该快照的 EOS 集合为 `{248046,248044}`。选中任一结束符时，Engine 都会把该 ID 写入轨迹，后端解码时再过滤特殊 token。
 
 ```python
@@ -195,3 +201,7 @@ second = engine.generate("The first eight prime numbers are", max_new_tokens=8)
 ## 与 vLLM 源码对读
 
 只读参考的 vLLM commit 为 `13148496dec601c2ccecb732ce9cc3c073c3e440`。从 `vllm/entrypoints/common/offline.py::_run_engine` 开始，它在有未完成请求时调用 `self.llm_engine.step()`。`vllm/v1/engine/llm_engine.py::LLMEngine.step` 从 engine core 取输出，随后交给 output processor。`vllm/v1/engine/output_processor.py::process_outputs` 把当步新增 IDs 交给对应请求的 detokenizer 更新状态。读这条链时可以一直追问“谁拥有这个请求到目前为止生成的 ID”。在教学版里，答案就在一次调用的 `_Trace.new_ids` 中，结束时 `Engine.generate` 把它交给后端解码。后续引入多个同时在途的请求时，每条生成轨迹都需要明确的归属。
+
+---
+
+[项目首页](../../../README.md) · [教程目录](../README.md) · [下一课：02 请求预算与停止条件](../v0.2.0/01-request-budget.md)

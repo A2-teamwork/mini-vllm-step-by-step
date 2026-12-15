@@ -1,5 +1,9 @@
 # v0.2.0 · 在第一次 forward 前检查请求预算
 
+[教程目录](../README.md) · v0.2.0 · 第 02 课　|　[源码：Engine._validate_request](../../../mini_vllm/engine.py#L37) · [对应测试](../../../tests/unit/test_request_budget.py#L28)
+
+[前后对比](#同一个请求两版分别怎样执行) · [检查位置](#新检查插在原调用链的哪一处) · [边界表](#手算边界与停止原因) · [运行测试](#复现)
+
 上一课里，`engine.generate("山水", 8)` 已经能完成一次续写。tokenizer 把“山水”编码为 `[1,2]`，引擎做两次完整前缀 forward，依次选出“清”和 EOS，最后只解码新增 IDs，返回“清”。参数 8 给出了循环最多可以走多少步。现在给同一个服务加上**总共四个 token** 的窗口，它还能接下这个请求吗？[上一课的架构与调用链](../v0.1.0/01-single-request.md) · [“山水”的六词词表](../v0.1.0/01-single-request.md#手算一次山水续写)
 
 ## 同一个请求，两版分别怎样执行
@@ -86,7 +90,7 @@ P 取编码后的 `len(input_ids)`，自动加入的特殊 token 也占一个位
 
 **基线复核。** 开发前 `refs/heads/v0.1.0` 与本地 `refs/heads/main` 同为 `626fc673cb1f5e75fc180d8c11088e089f3efa15`，引擎和 UT 无差异。`V0.2.0` 从该提交建立，实现与 UT 为 `c3911cf`。基线已支持合法零生成、追加后遇 EOS 停止和长度停止；本版为预算拒绝、窗口恰满和最后一步 EOS 补上断言。[生成循环](../../../mini_vllm/engine.py) · [历史 UT](../../../tests/unit/test_generate.py)
 
-从仓库根目录运行。CPU 假后端只需要 NumPy；单卡虚拟环境的直接依赖由 requirements.txt 固定，安装命令为 `python -m pip install -r requirements.txt`。[环境准备](../v0.1.0/02-test-environment.md) · [新增 UT](../../../tests/unit/test_request_budget.py)
+从仓库根目录运行。下面第一条只运行预算测试，安装 NumPy 即可。第二条运行当前检出版本的全套测试；在 v1.0.0 分支上，需要先安装完整依赖，命令为 `python -m pip install -r requirements.txt`。[环境准备](../v0.1.0/02-test-environment.md) · [新增 UT](../../../tests/unit/test_request_budget.py)
 
 ```shell
 python -B -m unittest discover -s tests/unit -p test_request_budget.py -v
@@ -105,3 +109,7 @@ HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES="$ALLOCATED_GPU_UUID" \
 输入 `The first eight prime numbers are` 编码为 [760,1118,7810,9944,4947,513]。模型文本窗口为 262144，本例取 C=14。手写端和库端在同一模型上关闭缓存，用单束贪心、EOS 集合 {248044,248046} 和 pad 248044 生成。1 步均得到 [220]；8 步均得到 [220,17,11,220,18,11,220,20]，均因 length 停止。每一步前缀和有效位逐项精确相等，8 次输入长度为 6 至 13；最后一次输出将总长度补到 14。
 
 练习：在 `test_over_budget` 的 P=4 用例中把 M 从 1 改为 0，先预测 forward 次数，再把异常断言换成空串断言。两个请求都执行零次 forward，却分别代表被拒绝的请求和正常完成的请求。
+
+---
+
+[上一课：01 单请求贪心生成](../v0.1.0/01-single-request.md) · [教程目录](../README.md) · [下一课：03 检查模型输出](../v0.3.0/01-model-execution.md)

@@ -1,5 +1,9 @@
 # 一张 6×4 的输出权重表怎样装入模型
 
+[教程目录](../README.md) · v0.3.0 · 第 04 课　|　[源码：load_weights](../../../mini_vllm/weights.py#L33) · [对应测试](../../../tests/unit/test_weights.py#L35)
+
+[错行的后果](#把一行权重换错会选出什么词) · [键名映射](#从键名到模型参数) · [五种快照](#在-cpu-上检验五种快照) · [单卡复现](#单卡复现入口)
+
 [上一课](01-model-execution.md)已经能检验“山水”两位置输入的 logits 形状。现在只改变模型目录中的一个名字：微型模型需要 `lm_head.weight`，快照将这张表保存为 `output.weight`。两者都是六行四列，每行对应一个候选 token。即使 forward 交出的 logits 形状正确，形状本身也无法说明加载的是哪张表。
 
 ## 谁负责映射，谁搬运张量
@@ -106,3 +110,7 @@ HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES="$ALLOCATED_GPU_UUID" python -B -m experim
 ```
 
 预期对普通字符串 `The first eight prime numbers are` 编码一次得到 [760,1118,7810,9944,4947,513]。同一模型实例上，两端关闭缓存并使用贪心单束解码。对照时核对 1 步和 8 步的新增长度与每个 ID，要求完全一致；8 次实际输入长度应为 6 至 13，mask 与前缀逐步对齐。各阶段实测状态见[迭代记录](../../../CHANGELOG.md)。
+
+---
+
+[上一课：03 检查模型输出](01-model-execution.md) · [教程目录](../README.md) · [下一课：05 全前缀重算](../v0.4.0/01-full-prefix.md)

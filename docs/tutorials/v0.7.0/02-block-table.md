@@ -1,5 +1,9 @@
 # A 的位置 1 和位置 2 分别写到哪里？
 
+[教程目录](../README.md) · v0.7.0 · 第 13 课　|　[源码：PagedKV._spans](../../../mini_vllm/paged_kv.py#L27) · [对应测试](../../../tests/unit/test_paged_kv.py#L9)
+
+[跨块寻址](#按逻辑顺序查物理位置) · [可读边界](#复用旧块时谁定义可读范围) · [运行测试](#复现)
+
 [上一课](01-block-pool.md)中，A 的逻辑块表是 [0,2]，B 占着中间的物理块 1。现在要让 attention 读回 A 的连续历史。把整个物理池从小到大遍历会把 B 的 token 混进 A 的上下文。
 
 ## 按逻辑顺序查物理位置
@@ -47,3 +51,7 @@ CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -p test_pag
 ```
 
 两个测试分别核对每个物理格子的数值和跨块读回值，以及同一次三 token 写入的跨块切片、多层长度隔离。练习时可将读取区间从 [1,3) 改为 [2,4)，预测只需访问哪个物理块。
+
+---
+
+[上一课：12 块池与所有权](01-block-pool.md) · [教程目录](../README.md) · [下一课：14 分页执行与容量](03-paged-execution.md)

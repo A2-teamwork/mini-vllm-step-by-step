@@ -1,5 +1,9 @@
 # 把块表接进模型后，A 怎样在缺块时完成？
 
+[教程目录](../README.md) · v0.7.0 · 第 14 课　|　[源码：BlockAttention.update](../../../mini_vllm/paged_attention.py#L22) · [对应测试](../../../tests/unit/test_paged_scheduler.py#L45)
+
+[模型接入](#模型在哪一行用到块表) · [容量与重试](#缺块时分清这一轮装不下和整个池装不下) · [单卡对照](#单卡跨块对照)
+
 [上一课](02-block-table.md)已经能从非相邻物理块读回 A 的逻辑前缀。本课把这次读写插入模型每个完整注意力层的 cache update。沿用三块、块长 2 的例子，调用 `engine.scheduler(2, num_blocks=3, block_size=2)` 启用分块路径；`engine.scheduler(2)` 是对照的连续缓存路径。
 
 ## 模型在哪一行用到块表
@@ -77,3 +81,7 @@ GPU 复用 v0.6.0 的原始输入与到达步；较长的真实 prompt 需要八
 实际有 10 个完整注意力层写入块池。第 4 步 C 复用 B 的块 3，同时 A 用 B 归还的块 4 延长自己的块表，两个请求分别在第 5、6 步完成。连续与分块的每次接纳、forward 成员、选词和释放事件精确相等。含单跑参照的分块阶段峰值 allocated/reserved 为 70,639,494,144 / 72,756,494,336 字节。[验收脚本](../../../experiments/compare_schedule.py)
 
 练习：将 CPU 三块池缩为两块，再复算每步 FIFO 的队首及空闲块数。可用 `test_temporary_shortage_resolves_at_release` 逐步核对预测。
+
+---
+
+[上一课：13 块表与跨块读写](02-block-table.md) · [教程目录](../README.md) · [下一课：15 流式事件](../v0.8.0/01-token-stream.md)

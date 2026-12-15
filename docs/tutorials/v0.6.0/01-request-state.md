@@ -1,5 +1,9 @@
 # 请求 A 已经开始生成，调用方怎样提交 B？
 
+[教程目录](../README.md) · v0.6.0 · 第 09 课　|　[源码：Scheduler.step](../../../mini_vllm/scheduler.py#L125) · [对应测试](../../../tests/unit/test_scheduler.py#L51)
+
+[入队与执行](#一次调用只推进一个逻辑步) · [六步事件表](#三课共用的预期事件表) · [运行测试](#基线与复现)
+
 [v0.5.0 的固定批次](../v0.5.0/02-row-stop.md)在一次 `generate_batch` 调用里跑完整个循环。请求列表第 i 项、模型缓存第 i 行、输出第 i 项在整批内始终对应。即使短请求结束，长请求仍持有这个批次。要在两次 forward 之间接收新请求，第一步是把循环的控制权交给调用方。
 
 ## 一次调用只推进一个逻辑步
@@ -65,3 +69,7 @@ CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -v
 ```
 
 本课提交实测 32 项通过。`test_single_request_boundaries` 将 A 的额度缩为 2，断言 waiting → running → finished、实际执行成员、最终 IDs 和停止原因均符合预期。`test_validation_and_zero_budget` 覆盖重复 ID、无效容量和非法预算。把额度改成 0，预测步事件：请求以 length 完成，`forwards` 为空。[调度 UT](../../../tests/unit/test_scheduler.py)
+
+---
+
+[上一课：08 批内独立停止](../v0.5.0/02-row-stop.md) · [教程目录](../README.md) · [下一课：10 共享 decode](02-shared-decode.md)

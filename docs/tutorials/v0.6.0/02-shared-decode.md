@@ -1,5 +1,9 @@
 # 后到的 B 怎样与 A 共享一次 decode？
 
+[教程目录](../README.md) · v0.6.0 · 第 10 课　|　[源码：Scheduler._decode](../../../mini_vllm/scheduler.py#L103) · [对应测试](../../../tests/unit/test_scheduler.py#L76)
+
+[合并缓存](#第-3-步的两行来自哪里) · [推导位置](#从请求长度推导-mask-和位置) · [验证行序](#复现与反例)
+
 [上一课](01-request-state.md)已经能在两个调度步之间提交请求。沿用事件表，第 2 步开始时 A 已生成 2，而 B 刚带着“水水”到达。此时 A 有缓存、B 需要 prefill。调度器先让 B 单独处理 prompt，再让 A 做自己的 decode。到第 3 步，两边都有缓存，各自只需送入一个新 token。
 
 ## 第 3 步的两行来自哪里
@@ -42,10 +46,14 @@ tokens = last_positions(logits, len(requests), 1).argmax(-1).tolist()
 
 ## 复现与反例
 
-起点为上一课提交 `d2ad0d5`。沿用[项目测试环境](../v0.1.0/02-test-environment.md)和 `requirements.txt`。Windows / Python 3.12.10 在本课提交实测完整 CPU 回归 34 项通过。以下命令只运行到本课为止的 4 项调度测试，版本终点会收集 7 项。
+起点为上一课提交 `d2ad0d5`。沿用[项目测试环境](../v0.1.0/02-test-environment.md)和 `requirements.txt`。Windows / Python 3.12.10 在本课提交实测完整 CPU 回归 34 项通过。在本课对应的历史提交上，以下命令收集 4 项调度测试；在 v0.6.0 终点和 v1.0.0 分支上会收集 7 项。
 
 ```bash
 CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -p test_scheduler.py -v
 ```
 
 `test_late_arrival_shares_real_decode_call` 同时检查 `third.forwards == [["A","B"]]` 和后端一次调用收到的两条完整历史，再将 A、B 的最终输出与单独运行比较。`test_hybrid_cache_roundtrip` 用长度 3、1 的两行给四类缓存填入不同值，合并再拆开，逐张量检查值与独立存储。试着仅交换递推状态的行序：注意力 K/V 的断言仍可通过，递推状态断言会失败。[具体断言](../../../tests/unit/test_scheduler.py)
+
+---
+
+[上一课：09 请求入队与调度步](01-request-state.md) · [教程目录](../README.md) · [下一课：11 运行槽复用](03-slot-reuse.md)

@@ -1,5 +1,9 @@
 # 读到 B 的首个 token 后取消，C 何时能运行？
 
+[教程目录](../README.md) · v0.8.0 · 第 16 课　|　[源码：Scheduler.cancel](../../../mini_vllm/scheduler.py#L87) · [对应测试](../../../tests/unit/test_cancel.py#L28)
+
+[登记与释放](#为什么先登记再由调度器收尾) · [运行测试](#复现)
+
 [上一课](01-token-stream.md)让 B、C 都生成到自然终点。本课加入等待中的 A，使用一个运行槽、两个 KV 块、块长 2。依次提交 B（“水水”，额度 3）、A（“山”，额度 2）、C（“清”，额度 3）。首步只有 B 获准执行。CPU 用微型 GPT-2 验证真实分页写入，表中的 b₁、c₁ 等代表相同输入独立运行时选中的 ID。
 
 | 边界 | 可见事件 | A／B／C 状态 | 运行槽、预留额度、已占块、空闲块数 |
@@ -48,3 +52,7 @@ CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -p test_can
 ```
 
 `test_cancel_waiting_and_running_then_reuse` 在实际后端计数，步骤 1、2 之后累计 forward 都为 1。测试检查 B.cache 已清空、页表和有效长度记录为空、C 重新取得物理块 0，并将 C 的全部 ID 与单跑比较。试着在第一次 step 之前就取消 A：只要有空槽，后面的可运行请求能在同一次选择中越过它。这由 `test_waiting_cancel_skips_fifo_head` 覆盖。
+
+---
+
+[上一课：15 流式事件](01-token-stream.md) · [教程目录](../README.md) · [下一课：17 取消与提交竞争](03-commit-order.md)

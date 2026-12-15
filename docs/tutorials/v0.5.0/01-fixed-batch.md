@@ -1,5 +1,9 @@
 # 两个不同长度的 prompt 怎样共享一次 forward？
 
+[教程目录](../README.md) · v0.5.0 · 第 07 课　|　[源码：Engine._generate_batch_ids](../../../mini_vllm/engine.py#L55) · [对应测试](../../../tests/unit/test_batch.py#L32)
+
+[批量输入](#从单行执行边界到两行输入) · [位置对齐](#把位置mask-和-logits-对到同一行) · [运行测试](#复现与练习)
+
 [v0.4.0](../v0.4.0/02-incremental.md) 已经能先读完整 prompt，再用缓存每步只读一个 token。现在“山”和“山山水”同时到达，各生成三步。逐条调用 `generate` 要执行六次 forward。本课的 `engine.generate_batch(["山", "山山水"], 3)` 只执行三次，每次模型都能看到两行。返回的两个字符串按输入顺序排列。
 
 ## 从单行执行边界到两行输入
@@ -65,3 +69,7 @@ CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -p test_bat
 CPU 必验实测收集 6 项，其中本课覆盖 4 项。`test_padded_prefill_and_cached_decode` 核对上表中每次调用的两行，逐行比较单跑和合批 IDs，并通过公开入口得到“清山清”和“水水水”。`test_logits_shape_and_last_valid_column` 给每个位置填不同分数，验证整行选取。`test_tiny_model_matches_single` 使用微型 FP32 GPT-2 真实缓存核对生成 ID。`test_zero_and_rejected_batches_do_no_forward` 确认空批、零预算及包含非法请求的批次均无模型调用。[批处理 UT](../../../tests/unit/test_batch.py)
 
 把 A 延长为“山山”，手算首轮的 mask 与第二轮的位置。首轮 A 只剩一个 padding，第二轮位置变为 2。下一课保持原始长短输入，改变 EOS 条件，观察其中一行提前结束。
+
+---
+
+[上一课：06 增量解码](../v0.4.0/02-incremental.md) · [教程目录](../README.md) · [下一课：08 批内独立停止](02-row-stop.md)

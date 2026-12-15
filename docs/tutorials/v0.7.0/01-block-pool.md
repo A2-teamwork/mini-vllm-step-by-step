@@ -1,5 +1,9 @@
 # A 继续生成时，哪些物理块可以交给 C？
 
+[教程目录](../README.md) · v0.7.0 · 第 12 课　|　[源码：BlockPool.ensure](../../../mini_vllm/block_pool.py#L20) · [对应测试](../../../tests/unit/test_block_pool.py#L12)
+
+[三块池轨迹](#沿用-abc-的步边界) · [所有权](#谁改变所有权) · [运行测试](#基线与复现)
+
 [上一版](../v0.6.0/03-slot-reuse.md)已经能让 B 提前退出、C 接替运行槽。槽位只决定这一时刻谁在运行。长请求可能占多个 KV 块，换一个槽号无法描述这些数据的位置。本课给每个请求增加一张按逻辑顺序排列的物理块表。
 
 ## 沿用 A/B/C 的步边界
@@ -52,3 +56,7 @@ CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -v
 ```
 
 练习：A 已占一个块后，申请扩到 7 个 token。三个块最多能放 6 个 token，检查失败前后 A 的表和空闲编号顺序。
+
+---
+
+[上一课：11 运行槽复用](../v0.6.0/03-slot-reuse.md) · [教程目录](../README.md) · [下一课：13 块表与跨块读写](02-block-table.md)

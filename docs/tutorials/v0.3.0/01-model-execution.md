@@ -1,5 +1,9 @@
 # 从预算检查走到一次模型执行
 
+[教程目录](../README.md) · v0.3.0 · 第 03 课　|　[源码：last_position](../../../mini_vllm/execution.py#L6) · [对应测试](../../../tests/unit/test_execution.py#L23)
+
+[输出校验](#在哪里检查后端输出) · [设计取舍](#设计收益与代价) · [运行测试](#基线与复现)
+
 上一课的“山水”编码为 [1,2]。窗口为 4 时，申请两步可以进入循环，申请三步在第一次 forward 前被拒绝。本课追踪同一个合法请求，看看后端交回的分数怎样成为下一个 token。[上一课的预算判断](../v0.2.0/01-request-budget.md)
 
 ## 在哪里检查后端输出
@@ -62,3 +66,7 @@ python -B -m unittest discover -s tests/unit -p test_execution.py -v
 ```
 
 Windows / Python 3.12 的实测结果为新增 2 项通过，连同历史回归共 13 项通过。步骤提交 `6772d2b`。
+
+---
+
+[上一课：02 请求预算与停止条件](../v0.2.0/01-request-budget.md) · [教程目录](../README.md) · [下一课：04 加载权重与映射别名](02-weight-mapping.md)

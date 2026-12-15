@@ -1,5 +1,9 @@
 # 第二次 forward 为什么只需要一个 token？
 
+[教程目录](../README.md) · v0.4.0 · 第 06 课　|　[源码：TransformersBackend.forward_cached](../../../mini_vllm/transformers_backend.py#L48) · [对应测试](../../../tests/unit/test_incremental.py#L38)
+
+[第二步输入](#从第一步的缓存走到第二步的输入) · [位置与掩码](#送入一个-token为什么-mask-仍有四位) · [缓存释放](#用两个独立请求核对生命周期) · [单卡复现](#在单卡上复现) · [GDN与数值验证](#为什么分三层验证)
+
 上一课的“山水山”生成三个 token 时，三次 forward 依次读取 3、4、5 个位置。第二次调用又读了一遍最初的三个 ID。因果模型中，旧位置的状态只依赖它之前及当前位置的输入。在相同模型、相同前缀和相同绝对位置下，可以把这些状态交给下一步继续用。[全前缀基线](01-full-prefix.md)
 
 ## 新增代码模块与缓存归属
@@ -136,3 +140,7 @@ torch.testing.assert_close(actual, native_scores, atol=same_path_tol, rtol=same_
 **如何读旧阈值。** 脚本继续记录 BF16 重算与缓存的 `recompute_max_abs` 和 `outside_old_threshold`（原阈值 `atol=0.25, rtol=0.02`）。例如八步用例第八步的最大绝对差是 4.125，107,182 个分数超限，但手写缓存与原生缓存的同一行逐元素相等，两者均选出 20。原阈值缺少对应模型的跨路径基线，现用于观测数值漂移。FP32 微型模型仍要求增量与重算在 `atol=rtol=1e-5` 内一致。[完整验收记录](../../../CHANGELOG.md)
 
 将脚本后端的第一个输出改成 EOS，预测两条路径会各自送入多少个位置。两者都只执行一次长度为 3 的 prefill，增量的计算收益从第二次调用才开始出现。
+
+---
+
+[上一课：05 全前缀重算](01-full-prefix.md) · [教程目录](../README.md) · [下一课：07 变长输入合批](../v0.5.0/01-fixed-batch.md)
