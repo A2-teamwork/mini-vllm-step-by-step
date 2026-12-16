@@ -1,6 +1,6 @@
 # 两个不同长度的 prompt 怎样共享一次 forward？
 
-[v0.4.0](../v0.4.0/02-incremental.md) 已经能先读完整 prompt，再用缓存每步只读一个 token。现在“山”和“山山水”同时到达，各生成三步。逐条调用 `generate` 要执行六次 forward。本课的 `engine.generate_batch(["山", "山山水"], 3)` 只执行三次，每次模型都能看到两行。返回的两个字符串按输入顺序排列。
+[v0.4.0](../v0.4.0/01-kv-cache-and-incremental-decoding.md#问题三缓存怎样逐步更新) 已经能先读完整 prompt，再用缓存每步只读一个 token。现在“山”和“山山水”同时到达，各生成三步。逐条调用 `generate` 要执行六次 forward。本课的 `engine.generate_batch(["山", "山山水"], 3)` 只执行三次，每次模型都能看到两行。返回的两个字符串按输入顺序排列。
 
 ## 从单行执行边界到两行输入
 
