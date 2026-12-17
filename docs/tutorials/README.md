@@ -2,9 +2,9 @@
 
 ## v0.6.0 · 连续批调度
 
-1. [请求入队与步边界](v0.6.0/01-request-state.md)给出 A/B/C 六步事件表，从单个 A 验证状态提交。
-2. [后到请求共享 decode](v0.6.0/02-shared-decode.md)沿第 3 步检查模型实际输入、逻辑位置和混合缓存。
-3. [提前结束与槽位复用](v0.6.0/03-slot-reuse.md)沿第 4、5 步核对 B 释放、C 独立初始化及 A 的连续输出。
+[连续批调度：B 提前结束，C 什么时候能补位？](v0.6.0/01-continuous-batching.md) 跟着 A、B、C 走完六步，数清 8 次模型调用怎样生成 10 个 token，再动手验证 C 接手槽位时从空缓存开始。
+
+[六步时间线](v0.6.0/01-continuous-batching.md#六步时间线) · [请求入队](v0.6.0/01-continuous-batching.md#问题二提交请求后谁决定它何时开始) · [模型调用次数](v0.6.0/01-continuous-batching.md#问题三为什么六个调度步要调用八次模型) · [共享解码](v0.6.0/01-continuous-batching.md#问题四两条请求怎样共享一次解码) · [槽位复用](v0.6.0/01-continuous-batching.md#问题五复用槽位会继承历史吗) · [实验与复现](v0.6.0/01-continuous-batching.md#问题六怎样验证调度结果和单跑一致)
 
 ## v0.5.0 · 变长固定批处理
 
