@@ -6,7 +6,7 @@
 
 - 开工时 `refs/heads/v0.4.0` 与 `refs/heads/main` 均为 `c226b53750517a045b7a5e1bdbe767ad812d9fe6`，引擎与 UT 无差异。该提交保留了 `3a5f8fd` 之后七篇教程的修改。Windows / Python 3.12.10 项目环境先通过 24 项历史 CPU UT。
 - 实现与 UT 提交 `f6e2a3d`。新增 `Engine.generate_batch(prompts, max_new_tokens)`，固定行号，左填充 prefill，后续共用一次缓存 forward。形状检查覆盖批维、query 长度和词表维。CPU 脚本中两行的三步输出逐行等于单跑，模型调用由六次降为三次。[步骤 01 与核心代码](docs/tutorials/v0.5.0/01-fixed-batch.md)
-- 首步 EOS 用例中 A 的新增输出为 `[3]`、原因为 eos，B 为 `[2,2,2]`、原因为 length。两种行序均与单跑相同，全部结束后停止 forward。新增 6 项，Windows 和 Linux / Python 3.10.12 分别执行完整 30 项，各通过 30、失败 0、跳过 0。Linux 命令为 `CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -v`。[步骤 02 与复现命令](docs/tutorials/v0.5.0/02-row-stop.md) · [新增 UT](tests/unit/test_batch.py)
+- 首步 EOS 用例中 A 的新增输出为 `[3]`、原因为 eos，B 为 `[2,2,2]`、原因为 length。两种行序均与单跑相同，全部结束后停止 forward。新增 6 项，Windows 和 Linux / Python 3.10.12 分别执行完整 30 项，各通过 30、失败 0、跳过 0。Linux 命令为 `CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -v`。[逐行停止](docs/tutorials/v0.5.0/01-fixed-batch.md#问题五一行提前结束怎么办) · [复现命令](docs/tutorials/v0.5.0/01-fixed-batch.md#cpu-测试与单卡复现) · [新增 UT](tests/unit/test_batch.py)
 - 单 H20 在获准的空闲卡上离线加载 Qwen3.6-35B-A3B 一次。1,026 个 BF16 参数张量和 3 个 FP32 buffer 均驻留在 cuda:0。历史无缓存 1/8 步对照通过。新增缓存对照使用同一组 3-token 和 6-token 输入，各运行 1 步与 8 步，两行合计比较 18 个新增 ID，全部与逐条运行精确相等，停止原因均为 length。8 步合批实际输入形状为一次 2×6、七次 2×1，有效上下文由 (3,6) 增到 (10,13)。该对照阶段显存峰值 allocated/reserved 为 70,415,408,640 / 72,752,300,032 字节。[真实模型对照](experiments/compare_single.py)
 
 ### v0.4.0 · 单请求增量解码（分层验收通过，可发布）
