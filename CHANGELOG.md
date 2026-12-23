@@ -5,10 +5,10 @@
 ### v0.7.0 · 分块 KV 缓存（可发布）
 
 - 开工时 `refs/heads/v0.6.0` 与 `refs/heads/main` 均为 `0b80e25bb92c6165748488baa45c690510cf07fb`，实现及 UT 无差异。原调度器管理请求 ID、等待队列和运行槽，Request.cache 保存单请求缓存。本版将完整注意力的 K/V 按 token 分块，Qwen 的卷积和递推状态随请求保存。项目环境复跑历史 37 项全部通过。
-- [01 · 块池与所有权](docs/tutorials/v0.7.0/01-block-pool.md)（`d975c51`）交付独占分配、整次申请检查与幂等归还。[块池 UT](tests/unit/test_block_pool.py) 加入 2 项，完整回归 39 项通过。
-- [02 · 块表与跨块读写](docs/tutorials/v0.7.0/02-block-table.md)（`b3aca9a`）在非相邻的物理块 0、2 读写 A 的 K/V，B 的块 1 归还后交给 C，按请求和层的有效长度限制可读范围。[块表 UT](tests/unit/test_paged_kv.py) 加入 2 项，完整回归 41 项通过。
-- [03 · 后端与容量耗尽](docs/tutorials/v0.7.0/03-paged-execution.md)（`bae7b64`）接入真实 attention cache update。入场预留完成额度，物理块按已处理位置分配。暂时缺块时 FIFO 等待、活跃请求继续；申请超过全池容量时入队前报错。[执行 UT](tests/unit/test_paged_scheduler.py) 加入 5 项。Windows / Python 3.12.10 与 Linux / Python 3.10.12 各运行 CPU 完整 46 项，各通过 46、失败 0、跳过 0。Linux 命令为 `CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -v`。
-- 103 空闲单 H20 离线加载 Qwen3.6-35B-A3B 一次。原 1/8 步单请求回归通过。开启 `--compare-pages` 后，同实例先运行连续缓存调度，再运行块长 2、八块池的调度。10 个完整注意力层实际使用物理块。A 跨入非连续块 5，B 在第 3 步归还块 3、4，第 4 步 C 取得块 3、A 取得块 4。三请求两端的新增 ID、停止原因和逐步事件精确一致，第 6 步八块全部空闲。[实际输出、块表与复现命令](docs/tutorials/v0.7.0/03-paged-execution.md#单卡跨块对照) · [对照断言](experiments/compare_schedule.py)
+- [01 · 块池与所有权](docs/tutorials/v0.7.0/01-paged-kv-cache.md#第-2-步a-的第一块写满了旁边又来了-b)（`d975c51`）交付独占分配、整次申请检查与幂等归还。[块池 UT](tests/unit/test_block_pool.py) 加入 2 项，完整回归 39 项通过。
+- [02 · 块表与跨块读写](docs/tutorials/v0.7.0/01-paged-kv-cache.md#怎样算出物理地址)（`b3aca9a`）在非相邻的物理块 0、2 读写 A 的 K/V，B 的块 1 归还后交给 C，按请求和层的有效长度限制可读范围。[块表 UT](tests/unit/test_paged_kv.py) 加入 2 项，完整回归 41 项通过。
+- [03 · 后端与容量耗尽](docs/tutorials/v0.7.0/01-paged-kv-cache.md#对照源码模型怎样使用块表)（`bae7b64`）接入真实 attention cache update。入场预留完成额度，物理块按已处理位置分配。暂时缺块时 FIFO 等待、活跃请求继续；申请超过全池容量时入队前报错。[执行 UT](tests/unit/test_paged_scheduler.py) 加入 5 项。Windows / Python 3.12.10 与 Linux / Python 3.10.12 各运行 CPU 完整 46 项，各通过 46、失败 0、跳过 0。Linux 命令为 `CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -v`。
+- 103 空闲单 H20 离线加载 Qwen3.6-35B-A3B 一次。原 1/8 步单请求回归通过。开启 `--compare-pages` 后，同实例先运行连续缓存调度，再运行块长 2、八块池的调度。10 个完整注意力层实际使用物理块。A 跨入非连续块 5，B 在第 3 步归还块 3、4，第 4 步 C 取得块 3、A 取得块 4。三请求两端的新增 ID、停止原因和逐步事件精确一致，第 6 步八块全部空闲。[实际输出、块表与复现命令](docs/tutorials/v0.7.0/01-paged-kv-cache.md#单卡跨块对照) · [对照断言](experiments/compare_schedule.py)
 
 ### v0.6.0 · 连续批调度（可发布）
 
