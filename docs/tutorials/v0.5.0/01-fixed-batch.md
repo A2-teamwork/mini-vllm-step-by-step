@@ -1,75 +1,382 @@
-# 两个不同长度的 prompt 怎样共享一次 forward？
+# v0.5.0 · 变长固定批处理：两条请求怎样一起生成、分别停止？
 
-[教程目录](../README.md) · v0.5.0 · 第 07 课　|　[源码：Engine._generate_batch_ids](../../../mini_vllm/engine.py#L55) · [对应测试](../../../tests/unit/test_batch.py#L32)
+[教程目录](../README.md) · [上一版：KV Cache 与增量解码](../v0.4.0/01-kv-cache-and-incremental-decoding.md) · [本版迭代记录](../../../CHANGELOG.md)
 
-[批量输入](#从单行执行边界到两行输入) · [位置对齐](#把位置mask-和-logits-对到同一行) · [运行测试](#复现与练习)
+三条请求各生成 3 个 token，逐条运行需要 9 次 `forward`，合批只要 3 次。模型仍要为 9 个新 token 算分数，省下的到底是什么？
 
-[v0.4.0](../v0.4.0/02-incremental.md) 已经能先读完整 prompt，再用缓存每步只读一个 token。现在“山”和“山山水”同时到达，各生成三步。逐条调用 `generate` 要执行六次 forward。本课的 `engine.generate_batch(["山", "山山水"], 3)` 只执行三次，每次模型都能看到两行。返回的两个字符串按输入顺序排列。
+先用三个等长请求看清一次合批调用里发生了什么，再用“山”和“山山水”追踪两个不同长度的请求，直到其中一条提前结束。
 
-## 从单行执行边界到两行输入
+1. [多个请求怎样合批，计算量没少为什么可能更快？](#问题一多个请求怎样合批计算量没少为什么可能更快)
+2. [长短不同的输入为什么要左填充？](#问题二为什么要左填充)
+3. [一次 forward 怎样给每行各选一个 token？](#问题三怎样逐行选词)
+4. [共用一份缓存，为什么下一位置不同？](#问题四为什么下一位置不同)
+5. [一行遇到 EOS，另一行怎样继续？](#问题五一行提前结束怎么办)
+6. [怎样验证每条请求都拿到了自己的结果？](#问题六怎样验证合批结果)
 
-基线 `refs/heads/v0.4.0` 与当时的 `refs/heads/main` 均为 `c226b53750517a045b7a5e1bdbe767ad812d9fe6`。它比引擎提交 `3a5f8fd` 多收录了七篇教程的修改。两个分支的引擎与 UT 一致，开工时在 Windows / Python 3.12.10 的项目虚拟环境复跑 24 项，全数通过。
+第一次读可以先跟着表格手算。问题一的矩阵小实验和后面的三个编号实验只需 Python 和 NumPy，不需要下载权重。从仓库根目录运行，实验三接着实验二运行。其余代码块用于说明调用方式或对照源码。行号、列号和位置从 0 开始，生成步数从 1 开始。
 
-沿旧调用链看三个接口。预算检查可以逐行复用。`TransformersBackend.forward_cached` 已经能把二维列表转成设备张量，整批可以传一个缓存句柄。原先 `Engine._generate_ids` 把一条 query 包成单行，`last_position` 又将输出限制为 `[1,Q,V]`。这两处需要扩展。历史 `test_three_full_prefixes`、`test_steps_and_release_on_length` 和 `test_transformers_fp32_cache` 保留单请求的长度、缓存和选词基线。[引擎](../../../mini_vllm/engine.py) · [执行接口](../../../mini_vllm/execution.py) · [缓存后端](../../../mini_vllm/transformers_backend.py)
+## 问题一：多个请求怎样合批，计算量没少为什么可能更快？
 
-下面的架构图从上往下读。新增路径先排好各行，再进入上一版已有的缓存后端。
+**合批把多条请求排成多行，用一次模型调用算出各行的结果。** 如果三个请求等长、没有填充、执行相同的稠密运算，那么合批这一轮的数学计算量接近三条分别执行的总和，约为单条的三倍。至于耗时，要看 GPU 怎样执行这些运算。
 
-```mermaid
-flowchart TD
-    S["旧入口 generate"] --> U["单行循环"]
-    B["新入口 generate_batch"] --> P["逐行编码、校验预算、左侧补齐"]
-    P --> L["固定批次循环"]
-    U --> F["共用 forward_cached 和模型实例"]
-    L --> F
-    F --> O["logits 和更新后的缓存"]
-    O --> R["批路径取每行末列，分别选 token"]
+### 先看三个等长请求怎样放在一起
+
+假设 A、B、C 各有 4 个输入 token，每条都实际生成 3 个新 token。为了看清批次维，先看第一轮送入的 `input_ids`：
+
+```text
+逐条：三次调用，每次形状 [1, 4]        合批：一次调用，形状 [3, 4]
+A  [[1, 2, 1, 2]]                     [[1, 2, 1, 2],
+B  [[2, 1, 2, 1]]                      [2, 1, 2, 1],
+C  [[1, 1, 2, 2]]                      [1, 1, 2, 2]]
 ```
 
-## 把位置、mask 和 logits 对到同一行
+两边都送入了 12 个位置。右边是 **3 条长度为 4 的序列**，不是一条长度为 12 的序列。三行共用模型权重，但 A 的注意力只看 A 的上下文，不会把 B 或 C 当成自己的前文。
 
-设 A 的 IDs 为 `[1]`，B 为 `[1,1,2]`，脚本后端的 pad 为 4。prefill 宽度 W=3。对于长度为 L 的行，真实位置 j 出现在物理列 W−L+j，最后一个真实位置总在 W−1。mask 告诉注意力哪些键可见，position 告诉模型每个真实 token 在本请求中的编号。短行的“山”在第 2 列，逻辑位置仍是 0。
-
-| 调用 | query，形状 | 每行 mask | 每行 position | 有效上下文长度 |
-|---|---|---|---|---|
-| prefill | `[[4,4,1],[1,1,2]]`，2×3 | `001 / 111` | `[0,0,0] / [0,1,2]` | 1 / 3 |
-| decode 1 | `[[3],[2]]`，2×1 | `0011 / 1111` | `[1] / [3]` | 2 / 4 |
-| decode 2 | `[[1],[2]]`，2×1 | `00111 / 11111` | `[2] / [4]` | 3 / 5 |
-
-提交 `f6e2a3d` 在 `mini_vllm/engine.py::Engine._generate_batch_ids` 的首次 forward 前加入以下代码。预算检查发生在补齐之前，整批校验通过才开始推理。
+从[批处理循环](../../../mini_vllm/engine.py#L70)里看调用顺序，下面是简化示意：
 
 ```python
-padding = width - len(ids)
-query.append([pad] * padding + list(ids))
-masks.append([0] * padding + [1] * len(ids))
-positions.append([0] * padding + list(range(len(ids))))
+for step in range(max_new_tokens):
+    logits, cache = self.backend.forward_cached(query, masks, positions, cache)
+    tokens = logits[:, -1, :].argmax(-1).tolist()
+    for row, token in enumerate(tokens):
+        ...  # 逐行判断是否写回，准备下一轮输入
 ```
 
-在同一循环中，下面三行衔接后端与选词。`last_positions` 校验 `[B,Q,V]` 后返回 `logits[:, -1]`，形状为 `[B,V]`。argmax 沿词表轴给每行返回一个 ID。表中第二次调用虽然两行共用物理缓存宽度 3，A 的下一位置仍应为 1。把宽度当成每行位置会给 A 错填 3。
+`forward_cached` 在 `for row` **外面**。引擎没有轮流调用模型去算 A、B、C；等它开始逐行写回时，三行的候选已经算好了。这不要求 GPU 在同一个时钟周期完成三行，也不代表一次 `forward` 只启动一个 GPU 内核。
+
+| 整批调用 | 输入 ID 的形状 | 本轮选出的新 token | 为什么还要下一轮？ |
+|---|---|---|---|
+| 第 1 次，Prefill | `[3, 4]` | A₁、B₁、C₁ | 先有第一个输出，才能把它作为下一轮的输入。 |
+| 第 2 次，Decode | `[3, 1]` | A₂、B₂、C₂ | 各行用自己的缓存和刚选出的第二个 token 继续。 |
+| 第 3 次，Decode | `[3, 1]` | A₃、B₃、C₃ | 三行都已完成，不再调用。 |
+
+在 [v0.3.0 的单请求循环](../v0.3.0/01-model-execution.md#问题一一次-generate-请求需要调用多少次模型)里，每次调用推进一条请求。[v0.4.0 的 KV Cache](../v0.4.0/01-kv-cache-and-incremental-decoding.md#问题三缓存怎样逐步更新) 让后两轮每条请求只需送入一个新位置。本版又把三条请求的同一轮合在一起。**不同请求可以一起算，同一条请求的后一个 token 仍依赖前一个。** 所以每条生成 3 个，逐条是 `3 + 3 + 3 = 9` 次，合批是 3 次，不是 1 次。
+
+### 矩阵小实验：少了两次调用，少了几次乘法？
+
+只取上表第 2 次调用中的一个无偏置稠密线性层。每行新送入一个 token，假设它在这一层的隐藏向量有 4 个数。去掉长度为 1 的那一维，三行组成 `[3, 4]` 的矩阵 `X`。下面的数是隐藏向量的分量，不是 token ID。沿用 [v0.3.0 输出层示例](../v0.3.0/01-model-execution.md#问题四六个候选分数从哪里来)的权重布局，`W` 的每一行对应一个输出分量。这里为了手算，输出维度也取 4。
+
+```python
+import numpy as np
+
+X = np.array([[1, 2, 3, 4],    # A
+              [2, 3, 4, 5],    # B
+              [3, 4, 5, 6]])   # C
+W = np.array([[1, 2, 3, 4],
+              [2, 3, 4, 5],
+              [3, 4, 5, 6],
+              [4, 5, 6, 7]])
+separate = np.stack([row @ W.T for row in X])  # 三次向量与矩阵相乘
+batched = X @ W.T                              # 一次矩阵与矩阵相乘
+np.testing.assert_array_equal(separate, batched)
+print(batched.tolist())
+```
+
+```text
+[[30, 40, 50, 60], [40, 54, 68, 82], [50, 68, 86, 104]]
+```
+
+手算左上角：`1×1 + 2×2 + 3×3 + 4×4 = 30`。每个输出都要做 4 次乘法、3 次加法。无论分几次调用，都有 `3 行 × 4 列 = 12` 个输出。
+
+| 这一层、这一轮 | `@` 调用次数 | 标量乘法 | 点积求和的加法 |
+|---|---:|---:|---:|
+| 三行分别算 | 3 | `3 × 16 = 48` | `3 × 12 = 36` |
+| 三行合起来算 | 1 | `12 × 4 = 48` | `12 × 3 = 36` |
+
+相对于只算 A，合批的确多做了 B 和 C 的工作。相对于分别算完 A、B、C，合批没有省掉这里的乘法。这个小实验验证的是数学结果和运算量，不是 GPU 指令数，也不是计时实验。
+
+### 那么时间可能省在哪里？
+
+再看前面矩阵结果的第一列 `30、40、50`。三个数都要用到 `W` 的同一行 `[1, 2, 3, 4]`。这就是三条独立请求可以共享的东西。
+
+- **复用读入的权重。** GPU 可以把一小块权重从显存读进片上存储，连续用于多行。举例说，一张 `4096 × 4096` 的 BF16 权重表占 32 MiB。假设分三次调用时每次都从显存完整读取一遍，而合批后每块只需读一遍，那么仅这张表的读取量是 96 MiB 对 32 MiB。这里说的是显存访问，不是从磁盘重新加载模型。实际流量取决于缓存命中和内核分块，不保证是这个比例。
+- **给 GPU 更多可以同时做的工作。** 逐条 Decode 时，这一层每次只有一个向量。堆成矩阵后，计算内核可以同时处理更多输出块。若单条请求已充分利用计算单元，这项收益就会变小。
+- **减少重复调度。** 在内核选择相近的情况下，一次较大的批量运算可以省去多次小运算的启动开销。内核总数与 `forward` 次数没有固定倍数关系。
+
+长提示词的 Prefill 本来就有许多输入位置可并行计算，可能已经受计算能力限制。小批量 Decode 每条只新增一个输入位置，常常更受权重读取带宽限制。上下文很长时，每条请求还得读取自己的 KV 历史，合批不能把这部分都省掉。
+
+### 单步延迟和整体吞吐怎么算？
+
+只比较一次 Decode：三条请求都已就绪，各需要再生成一个 token。假设单条独跑耗时 10 ms，三条合批耗时 14 ms。**以下是算例，不是本项目的性能实测。**
+
+| 运行方式 | 完成本轮的时间 | 新增 token 数 | 整体吞吐量 |
+|---|---:|---:|---:|
+| 只运行 A | 10 ms | 1 | `1 / 0.010 = 100 token/s` |
+| 依次运行 A、B、C | 30 ms | 3 | `3 / 0.030 = 100 token/s` |
+| A、B、C 合批 | 14 ms | 3 | `3 / 0.014 ≈ 214.3 token/s` |
+
+只看 A，排在第一位单独执行时 10 ms 就能得到结果，合批却要等 14 ms。看三条请求全部完成，合批只花 14 ms，而不是 30 ms。**在这个算例中，吞吐量提高约 2.14 倍，A 的单步延迟却增加了 4 ms。** `14 ÷ 3` 是分摊到每个输出的平均耗时，不是每条请求实际等到结果的时间。
+
+要判断合批是否提高吞吐，只需比较相同输出量的总时间。这里合批若也花 30 ms，就没有吞吐收益。实际测量要固定模型、输入和输出长度，先预热，同步 GPU 后再比较；若要攒齐请求，还要另外计入等待时间。本版的[单卡对照](#cpu-测试与单卡复现)验证输出和调用轨迹，不提供上述加速比。
+
+### 回到本版：两条长短不同的请求
+
+前面的例子刻意避开了填充和提前结束。现在把请求换成 A“山”和 B“山山水”，先让两条都生成 3 个 token，再改变停止条件。
+
+```python
+# 逐条运行：先完成 A，再完成 B
+singles = [engine.generate("山", 3), engine.generate("山山水", 3)]
+
+# 合批运行：把 A 和 B 作为两行，一起推进
+batch = engine.generate_batch(["山", "山山水"], 3)
+```
+
+这里比较两种运行方式，分别计数。一次 `generate_batch` 是一次接口调用，内部有一个循环；循环每轮调用一次 `forward_cached`。下文把这一次后端调用记作一次 forward。每轮给**每条尚未结束的请求**各选一个新 ID。
+
+沿用[批处理测试](../../../tests/unit/test_batch.py#L15)的小词表：山是 1，水是 2，清是 3。测试后端按“山 → 清、清 → 山、水 → 水”给出下一步最高分。先不让这三个 ID 触发停止。
+
+| 整批 forward | A：输入 → 本轮新增 | B：输入 → 本轮新增 | 两行累计新增数 |
+|---|---|---|---:|
+| 第 1 次，预填充 | 山 → 清 | 山山水 → 水 | 2 |
+| 第 2 次，增量解码 | 清 → 山 | 水 → 水 | 4 |
+| 第 3 次，增量解码 | 山 → 清 | 水 → 水 | 6 |
+
+表中只写有效输入，省略了填充。两行各自使用自己的历史，A 不会读到 B 的提示词。第一轮处理提示词时就选出了第一个新 ID，不需要另加一次调用。
+
+**固定**指整次调用中成员和行号不变。A 始终在第 0 行，B 始终在第 1 行。**变长**指输入的有效长度可以不同。本版的 `max_new_tokens=3` 是两行各自的新增上限，不是两行合计只能生成 3 个，也不是每行都必须生成 3 个。
+
+### 计数时看实际生成了多少
+
+对本版正常完成的非空固定批，设两行实际新增 ID 数为 `N_A` 和 `N_B`，包含生成的 EOS，不计填充。每轮每条活跃请求恰好新增一个 ID，所以整批调用次数是 `max(N_A, N_B)`。若逐条运行时各自生成相同数量的 ID，逐条调用次数之和就是 `N_A + N_B`。
+
+| 场景 | A 新增数 | B 新增数 | 逐条 forward | 合批 forward |
+|---|---:|---:|---:|---:|
+| 两行都用完额度 | 3 | 3 | 6 | 3 |
+| A 首步遇到 EOS | 1 | 3 | 4 | 3 |
+| 两行首步都遇到 EOS | 1 | 1 | 2 | 1 |
+| 合法的零额度请求 | 0 | 0 | 0 | 0 |
+
+再算一次首轮输入。逐条运行时，“山”和“山山水”合计有 `1 + 3 = 4` 个有效位置；合批时，本版后端要接收一个 `2 × 3` 的矩形，共 6 个位置，多出的 2 个是填充。即使注意力用 mask 屏蔽了它们，稠密线性层仍可能为它们做计算。**这一次，调用次数减少了，实际参与计算的位置反而可能更多。** 那么，为什么要把多出的两格放在左边？
+
+## 问题二：为什么要左填充？
+
+原始的两行 ID 分别是 `[1]` 和 `[1, 1, 2]`。这个后端需要一个矩形的输入张量。引擎取最长提示词的长度 3 作为宽度，把短行缺少的两格补在左边。测试后端指定 `pad_token_id = 4`。
+
+| 请求 | 物理列 0 | 物理列 1 | 物理列 2 | 最后一个有效 token |
+|---|---|---|---|---|
+| A | 填充（4） | 填充（4） | 山（1） | 列 2 的“山” |
+| B | 山（1） | 山（1） | 水（2） | 列 2 的“水” |
+
+**左填充让两行的最后一个有效 token 都落在末列。** 如果改成右填充，A 就是 `[1, 4, 4]`。仍取末列时，读到的将是填充位置的分数。右填充本身并非不可用，但必须改为按行找最后一个有效位置，并处理后续缓存对齐。
+
+### 有了填充值，为什么还需要 mask 和位置？
+
+| 输入字段 | A | B | 模型需要知道什么 |
+|---|---|---|---|
+| `input_ids` | `[4, 4, 1]` | `[1, 1, 2]` | 每格放的是哪个 ID？ |
+| `attention_mask` | `[0, 0, 1]` | `[1, 1, 1]` | 哪些位置是有效上下文？ |
+| `position_ids` | `[0, 0, 0]` | `[0, 1, 2]` | 每个有效 token 在自己的请求里排第几？ |
+
+A 的“山”在张量的第 2 列，却是 A 自己的第 0 个位置。前两个位置编号里的 `0` 是占位值，最后一个 `0` 才是“山”的逻辑位置。看哪格有效，要读 mask，不能看位置编号是否为 0。
+
+测试中 4 同时也是一个结束符 ID。它作为输入填充时不会让请求停止。停止判断看的是**当前活跃行新选出的 ID**，不是在输入里搜索结束符。真实后端从分词器读取 `pad_token_id`；没有指定时，本版取首条输入的第一个 ID 填在被屏蔽的格子里。[输入准备源码](../../../mini_vllm/engine.py#L58)
+
+### 实验一：把填充从左边移到右边
+
+下面模拟“每个位置根据自己的输入给出下一词分数”的测试规则，故意保持取末列的代码不变。`np.eye(6)` 的每行只有一个 1，用来指定哪一个候选得分最高。
+
+```python
+import numpy as np
+from mini_vllm.execution import last_positions
+
+successors = np.array([0, 3, 2, 1, 4, 5])
+for a in ([4, 4, 1], [1, 4, 4]):
+    ids = np.array([a, [1, 1, 2]])
+    logits = np.eye(6)[successors[ids]]
+    scores = last_positions(logits, 2, 3)
+    print(a, '->', scores.argmax(-1).tolist())
+```
+
+```text
+[4, 4, 1] -> [3, 2]
+[1, 4, 4] -> [4, 2]
+```
+
+只有 A 的结果变了。第二种写法给 A 选出 4，是因为读取了错误的列。此实验只演示索引，不模拟真实注意力；即使模型正确使用了 mask，`logits[:, -1]` 也不会自动跳到前面的有效列。
+
+## 问题三：怎样逐行选词？
+
+单请求用 `logits[0, -1]`：选第 0 行请求，再取最后一个输入位置。照搬到双行批次会丢掉 B。现在要保留所有请求，只在每条请求内部取末位置。
+
+[生成循环](../../../mini_vllm/engine.py#L70)每轮先取回分数和更新后的缓存，再让 [last_positions](../../../mini_vllm/execution.py#L10) 检查批大小、本次输入宽度和词表维。下面是关键代码：
 
 ```python
 logits, cache = self.backend.forward_cached(query, masks, positions, cache)
-# 此处源码还检查返回的缓存句柄
+if cache is None:
+    raise ValueError("forward_cached returned no cache")
 scores = last_positions(logits, len(inputs), len(query[0]))
 tokens = scores.argmax(-1).tolist()
 ```
 
-上游 vLLM 的同一原则可在提交 `13148496` 的 `vllm/v1/worker/gpu/model_runner.py` 中追踪。runner 用每个请求本轮的 token 数构造 `query_start_loc`，调用 `input_batch.py::prepare_pos_seq_lens`，内核以该请求已计算的长度加上本轮偏移得到位置。runner 再用 `input_batch.logits_indices` 选取采样所需的隐藏状态。上游把 query 紧凑排列，本课用二维左填充接入已有模型接口，两者都要分别定位每个请求最后一个真实 token。
+按第一轮的真实尺寸，从左到右看每次操作保留了什么：
 
-**收益与代价。** 这个例子把模型调用从六次降到三次，复用了 v0.4.0 的增量缓存。首轮实际只有四个有效输入，却要构造六个张量位置，其中两个 padding 位也占用批次宽度。两条请求长度相差越大，prefill 的空位越多。这个例子测得的是调用次数与张量形状，耗时提升需要单独计时。
+| 表达式 | 形状 | 含义 |
+|---|---|---|
+| `logits` | `[2, 3, 6]` | 2 条请求，每条 3 个输入位置，每个位置 6 个候选分数 |
+| `logits[:, -1, :]` | `[2, 6]` | 保留两条请求，各取最后一个输入位置的全部分数 |
+| `scores.argmax(-1)` | `[2]` | 沿词表维分别选出 A、B 的下一词 ID，得到 `[3, 2]` |
 
-## 复现与练习
+`[3, 2]` 的含义是 A 本轮选出 3，B 本轮选出 2。它不是一条请求连续生成了两个 token。到下一轮，模型会把这两个 ID 读作两行输入 `[[3], [2]]`。
 
-从仓库根目录在项目虚拟环境执行。依赖和镜像准备见[运行附录](../v0.1.0/02-test-environment.md)及[依赖锁](../../../requirements.txt)。
+## 问题四：为什么下一位置不同？
 
-```bash
-python -m pip install -r requirements.txt
-CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -p test_batch.py -v
+[上一版](../v0.4.0/01-kv-cache-and-incremental-decoding.md#问题三缓存怎样逐步更新)中，第一次选出的 token 要等第二次调用才作为输入。合批后，这条规则依然逐行成立。一个批量缓存对象按行保存各自的状态，并不把两条序列拼成一条。
+
+**第一步刚结束**：A 读过一个有效 token“山”，选出了“清”；B 读过三个有效 token“山山水”，选出了“水”。所以第二步读入“清”时，它在 A 中的位置是 1；读入新“水”时，它在 B 中的位置是 3。不能拿相同的批次宽度 3 给两行编号。
+
+下表每个单元格按 `A / B` 排列。`0011` 简写 `[0, 0, 1, 1]`。最后一列是本步送入的上下文长度，不包含本步刚选出的新 token。
+
+| 整批调用 | 本次输入 ID | `position_ids` | 完整 mask | 有效长度 |
+|---|---|---|---|---|
+| 1 | `[4,4,1]` / `[1,1,2]` | `[0,0,0]` / `[0,1,2]` | `001` / `111` | 1 / 3 |
+| 2 | `[3]` / `[2]` | `[1]` / `[3]` | `0011` / `1111` | 2 / 4 |
+| 3 | `[1]` / `[2]` | `[2]` / `[4]` | `00111` / `11111` | 3 / 5 |
+
+第二轮 `query` 的形状是 `[2, 1]`，mask 却是 `[2, 4]`。前者只列本次新送入的 ID，后者还要覆盖缓存中的历史列。A 的两个左填充位置仍然是 0。真实模型由 [forward_cached](../../../mini_vllm/transformers_backend.py#L42) 接收这三组参数和上轮缓存。
+
+看[准备下一轮的代码](../../../mini_vllm/engine.py#L84)：`step` 从 0 开始，`lengths[row]` 是未填充的提示词长度。**本轮结束后**，活跃行用 `lengths[row] + step` 计算下一轮的位置。第一轮结束时 `step = 0`，两行分别得到 `1 + 0` 和 `3 + 0`。
+
+### 实验二：让引擎打印实际收到的两行输入
+
+下面使用仓库的真实 `Engine`，用一个 NumPy 后端替代真实模型。它与 [BatchBackend](../../../tests/unit/test_batch.py#L15) 使用相同的选词规则，记录入参并返回一个占位缓存对象。它能够检查引擎如何组批和选词，不能验证模型是否正确使用了 KV 张量。
+
+在仓库根目录启动 `python -B`，运行下面的代码。实验三会继续使用这里定义的 `Demo` 和 `prompts`。
+
+```python
+from copy import deepcopy
+from runpy import run_path
+import numpy as np
+from mini_vllm import load_model
+
+ScriptedBackend = run_path("tests/unit/test_generate.py")["ScriptedBackend"]
+
+class Demo(ScriptedBackend):
+    pad_token_id = 4
+
+    def forward_cached(self, input_ids, attention_mask, position_ids, cache):
+        self.calls.append(deepcopy((input_ids, attention_mask, position_ids)))
+        successors = np.array([0, 3, 2, 1, 4, 5])
+        logits = np.eye(6)[successors[np.asarray(input_ids)]]
+        return logits, object() if cache is None else cache
+
+prompts = ["山", "山山水"]
+backend = Demo([])
+engine = load_model(None, backend=backend)
+singles = [engine.generate(p, 3) for p in prompts]
+print("逐条", singles, len(backend.calls))
+backend.calls.clear()
+batch = engine.generate_batch(prompts, 3)
+print("合批", batch, len(backend.calls))
+assert batch == singles == ["清山清", "水水水"]
+for ids, mask, pos in backend.calls:
+    print(ids, pos, mask)
 ```
 
-CPU 必验实测收集 6 项，其中本课覆盖 4 项。`test_padded_prefill_and_cached_decode` 核对上表中每次调用的两行，逐行比较单跑和合批 IDs，并通过公开入口得到“清山清”和“水水水”。`test_logits_shape_and_last_valid_column` 给每个位置填不同分数，验证整行选取。`test_tiny_model_matches_single` 使用微型 FP32 GPT-2 真实缓存核对生成 ID。`test_zero_and_rejected_batches_do_no_forward` 确认空批、零预算及包含非法请求的批次均无模型调用。[批处理 UT](../../../tests/unit/test_batch.py)
+```text
+逐条 ['清山清', '水水水'] 6
+合批 ['清山清', '水水水'] 3
+[[4, 4, 1], [1, 1, 2]] [[0, 0, 0], [0, 1, 2]] [[0, 0, 1], [1, 1, 1]]
+[[3], [2]] [[1], [3]] [[0, 0, 1, 1], [1, 1, 1, 1]]
+[[1], [2]] [[2], [4]] [[0, 0, 1, 1, 1], [1, 1, 1, 1, 1]]
+```
 
-把 A 延长为“山山”，手算首轮的 mask 与第二轮的位置。首轮 A 只剩一个 padding，第二轮位置变为 2。下一课保持原始长短输入，改变 EOS 条件，观察其中一行提前结束。
+对照第二次调用：A 的 ID 是 3，位置是 1，有效上下文长度是 2。这三个数分别回答“是什么词”“排在哪里”“能看到多少个有效位置”。记录时使用 `deepcopy` 是因为引擎会原地修改列表以准备下一轮；直接保留引用会让早先的记录跟着变化。
 
----
+## 问题五：一行提前结束怎么办？
 
-[上一课：06 增量解码](../v0.4.0/02-incremental.md) · [教程目录](../README.md) · [下一课：08 批内独立停止](02-row-stop.md)
+现在只改停止条件，把 ID 3 也视作 EOS。A 首轮选出 3 便结束，B 选出 2 后还要继续。**停止向 A 写入新结果，不等于从批次里删掉 A。**
+
+| 整批调用 | A 本步输入 | A 累计新增 ID | B 本步输入 | B 累计新增 ID |
+|---|---|---|---|---|
+| 1 | `[4,4,1]` | `[3]`，命中 EOS | `[1,1,2]` | `[2]` |
+| 2 | `[4]`，占位 | `[3]`，不再追加 | `[2]`，位置 3 | `[2,2]` |
+| 3 | `[4]`，占位 | `[3]`，不再追加 | `[2]`，位置 4 | `[2,2,2]`，额度耗尽 |
+
+第 2 步 A 的 mask 是 `0010`，B 的是 `1111`。A 的最后一位为 0，因为这次输入的是占位符；B 的最后一位为 1，因为这是一个有效输入。模型仍可能算出 A 的候选，但引擎不会把它追加到 A 的结果里。
+
+[逐行更新的源码](../../../mini_vllm/engine.py#L78)有两个不同的判断，分别控制本步写回和下一步输入：
+
+```python
+if trace.stop_reason != "eos":
+    trace.input_lengths.append(lengths[row] if step == 0 else 1)
+    trace.new_ids.append(token)
+    if token in self.backend.eos_ids:
+        trace.stop_reason = "eos"
+live = trace.stop_reason != "eos"
+query[row] = [token if live else pad]
+positions[row] = [lengths[row] + step if live else 0]
+masks[row].append(int(live))
+```
+
+1. **写回前**看该行此前是否已结束。仍活跃就先追加新 ID，再判断是不是 EOS。因此 EOS 本身只记录一次。
+2. **写回后**重新判断 `live`。刚命中 EOS 的行立即改用占位符，其他行把刚选出的 ID 作为下一次输入。
+3. **整批循环**在所有行都命中 EOS 时提前退出；否则最多执行 `max_new_tokens` 轮。`length` 是轨迹的初始原因，不能看到它就断言这一行已经结束。
+
+### 实验三：让同一批请求在不同时间结束
+
+接着实验二运行。为观察原始 ID 和停止原因，这里直接调用生成循环 `_generate_batch_ids`。每种条件都新建后端；输出依次为两行的轨迹和整批调用次数。
+
+```python
+for eos in ({4, 5}, {3, 4}, {2, 3}):
+    backend = Demo([])
+    backend.eos_ids = eos
+    engine = load_model(None, backend=backend)
+    inputs = [backend.encode(p) for p in prompts]
+    traces = engine._generate_batch_ids(inputs, 3)
+    print([(t.new_ids, t.stop_reason) for t in traces], len(backend.calls))
+    assert len(backend.calls) == max(len(t.new_ids) for t in traces)
+```
+
+```text
+[([3, 1, 3], 'length'), ([2, 2, 2], 'length')] 3
+[([3], 'eos'), ([2, 2, 2], 'length')] 3
+[([3], 'eos'), ([2], 'eos')] 1
+```
+
+第二组中，A 新增 1 个 ID，B 新增 3 个，总计 4 个；整批调用 3 次。第三组中，两个首轮候选都属于 EOS，整批调用 1 次就结束。这里人为把普通汉字的 ID 当作结束符，目的是控制时序；真实分词器是否隐藏某个 ID 取决于其特殊 token 配置。
+
+## 问题六：怎样验证合批结果？
+
+最有用的对照是**同一条请求单独运行的结果**。先对 A、B 分别生成，再按 `[A, B]` 和 `[B, A]` 各合批一次。换序后，输出列表的顺序应该跟着输入变；同一条请求的新增 ID、输入长度轨迹和停止原因不应改变。
+
+| 现象 | 优先检查 | 对应测试 |
+|---|---|---|
+| 短请求第一步就选中填充符 | 左填充方向、每行末列及后续位置 | [三步输入轨迹](../../../tests/unit/test_batch.py#L32) |
+| 只得到一个 ID，或两行拿到同一组分数 | `logits[:, -1]` 是否保留批次维，`argmax` 是否沿词表轴 | [末列与异常形状](../../../tests/unit/test_batch.py#L47) |
+| 有非法输入，其他行却先执行了 | [逐行预算检查](../../../mini_vllm/engine.py#L50)应在整批第一次调用前完成 | [空批、零额度与拒绝](../../../tests/unit/test_batch.py#L54) |
+| 脚本结果正确，真实模型合批后却不同 | 对照真实缓存，检查有效位置和 mask | [微型 FP32 GPT-2](../../../tests/unit/test_batch.py#L62) |
+| A 结束后 B 也停了，或 A 继续新增 ID | 是否逐行判断、换序后是否仍写回原请求 | [提前结束与交换行序](../../../tests/unit/test_batch.py#L78) |
+| 两行都已结束还调用模型 | 整批退出条件是否在本步更新之后检查 | [首步全部结束](../../../tests/unit/test_batch.py#L96) |
+
+### CPU 测试与单卡复现
+
+提交 `f6e2a3d` 增加了固定批实现和 6 项测试。按[环境附录](../v0.1.0/02-test-environment.md)准备好 [requirements.txt](../../../requirements.txt) 中的依赖，在仓库根目录运行。历史验收在 Windows 和 Linux 上各通过 30 项（原有 24 项加本版 6 项）。下列第一条只运行新增的 6 项，第二条才是全套。
+
+```shell
+python -B -m unittest discover -s tests/unit -p test_batch.py -v
+python -B -m unittest discover -s tests/unit -v
+```
+
+若要复现历史单卡对照，需要空闲 H20 和本地 Qwen3.6-35B-A3B 快照。原记录为 BF16 权重、26 个分片，共 71,903,776,776 字节。权重索引与 tokenizer.json 的 SHA-256 前缀分别为 `41b9356101eb`、`5f9e4d4901a9`。设好环境变量后，在 Bash 运行：
+
+```bash
+HF_HUB_OFFLINE=1 CUDA_VISIBLE_DEVICES="$ALLOCATED_GPU_UUID" \
+  python -B -m experiments.compare_single --model-dir "$MODEL_DIR" --max-model-len 14 --compare-batch
+```
+
+[compare_fixed_batch](../../../experiments/compare_single.py#L156) 用同一模型实例先逐条运行，再合批运行。下面是[历史结果](../../../CHANGELOG.md)，不是 NumPy 实验的输出。
+
+| 提示词 ID | 上限 1 时的新增 ID | 上限 8 时的新增 ID |
+|---|---|---|
+| `[760,1118,7810]` | `[3665]` | `[3665,314,264,8240,513,25,2228,3]` |
+| `[760,1118,7810,9944,4947,513]` | `[220]` | `[220,17,11,220,18,11,220,20]` |
+
+两行都因额度耗尽而结束。两组实验合计比较 `2 × (1 + 8) = 18` 个新增 ID，逐个与单跑一致。只看上限 8 的合批部分：第一次输入形状为 `[2, 6]`，随后七次都是 `[2, 1]`。第二次输入 `[[3665], [220]]`，位置是 `[[3], [6]]`，mask 形状为 `[2, 7]`。这和问题四的规律相同。提前 EOS 和交换行序由 CPU 测试覆盖。
+
+### 留给下一版的问题
+
+A 首步结束后，为什么不能把另一条请求 C 直接塞到 A 的行里？因为这一行仍带着 A 的缓存和位置记录。要让 C 从自己的位置 0 开始，还要清理旧状态、分配新状态，并保证 B 的输出不受影响。这就是从固定批走向连续批调度时要解决的问题。
+
+上游对读：固定提交 `13148496` 的 `vllm/v1/worker/gpu/model_runner.py` 和 `input_batch.py` 用 `query_start_loc`、`prepare_pos_seq_lens` 和 `logits_indices` 定位紧凑排列的请求；`vllm/v1/core/sched/scheduler.py` 的 `_update_request_with_output` 按请求追加并判停。上游不要求沿用本课的矩形左填充。共同要求是每条请求的位置、候选和停止状态必须对应得上。
+
+[返回教程目录](../README.md) · [批处理入口](../../../mini_vllm/engine.py#L42) · [批处理测试](../../../tests/unit/test_batch.py)
