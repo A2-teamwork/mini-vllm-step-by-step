@@ -13,45 +13,45 @@
 ### v0.7.0 · 分块 KV 缓存（可发布）
 
 - 开工时 `refs/heads/v0.6.0` 与 `refs/heads/main` 均为 `0b80e25bb92c6165748488baa45c690510cf07fb`，实现及 UT 无差异。原调度器管理请求 ID、等待队列和运行槽，Request.cache 保存单请求缓存。本版将完整注意力的 K/V 按 token 分块，Qwen 的卷积和递推状态随请求保存。项目环境复跑历史 37 项全部通过。
-- [01 · 块池与所有权](docs/tutorials/v0.7.0/01-block-pool.md)（`d975c51`）交付独占分配、整次申请检查与幂等归还。[块池 UT](tests/unit/test_block_pool.py) 加入 2 项，完整回归 39 项通过。
-- [02 · 块表与跨块读写](docs/tutorials/v0.7.0/02-block-table.md)（`b3aca9a`）在非相邻的物理块 0、2 读写 A 的 K/V，B 的块 1 归还后交给 C，按请求和层的有效长度限制可读范围。[块表 UT](tests/unit/test_paged_kv.py) 加入 2 项，完整回归 41 项通过。
-- [03 · 后端与容量耗尽](docs/tutorials/v0.7.0/03-paged-execution.md)（`bae7b64`）接入真实 attention cache update。入场预留完成额度，物理块按已处理位置分配。暂时缺块时 FIFO 等待、活跃请求继续；申请超过全池容量时入队前报错。[执行 UT](tests/unit/test_paged_scheduler.py) 加入 5 项。Windows / Python 3.12.10 与 Linux / Python 3.10.12 各运行 CPU 完整 46 项，各通过 46、失败 0、跳过 0。Linux 命令为 `CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -v`。
-- 103 空闲单 H20 离线加载 Qwen3.6-35B-A3B 一次。原 1/8 步单请求回归通过。开启 `--compare-pages` 后，同实例先运行连续缓存调度，再运行块长 2、八块池的调度。10 个完整注意力层实际使用物理块。A 跨入非连续块 5，B 在第 3 步归还块 3、4，第 4 步 C 取得块 3、A 取得块 4。三请求两端的新增 ID、停止原因和逐步事件精确一致，第 6 步八块全部空闲。[实际输出、块表与复现命令](docs/tutorials/v0.7.0/03-paged-execution.md#单卡跨块对照) · [对照断言](experiments/compare_schedule.py)
+- [01 · 块池与所有权](docs/tutorials/v0.7.0/01-paged-kv-cache.md#第-2-步a-的第一块写满了旁边又来了-b)（`d975c51`）交付独占分配、整次申请检查与幂等归还。[块池 UT](tests/unit/test_block_pool.py) 加入 2 项，完整回归 39 项通过。
+- [02 · 块表与跨块读写](docs/tutorials/v0.7.0/01-paged-kv-cache.md#怎样算出物理地址)（`b3aca9a`）在非相邻的物理块 0、2 读写 A 的 K/V，B 的块 1 归还后交给 C，按请求和层的有效长度限制可读范围。[块表 UT](tests/unit/test_paged_kv.py) 加入 2 项，完整回归 41 项通过。
+- [03 · 后端与容量耗尽](docs/tutorials/v0.7.0/01-paged-kv-cache.md#对照源码模型怎样使用块表)（`bae7b64`）接入真实 attention cache update。入场预留完成额度，物理块按已处理位置分配。暂时缺块时 FIFO 等待、活跃请求继续；申请超过全池容量时入队前报错。[执行 UT](tests/unit/test_paged_scheduler.py) 加入 5 项。Windows / Python 3.12.10 与 Linux / Python 3.10.12 各运行 CPU 完整 46 项，各通过 46、失败 0、跳过 0。Linux 命令为 `CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -v`。
+- 103 空闲单 H20 离线加载 Qwen3.6-35B-A3B 一次。原 1/8 步单请求回归通过。开启 `--compare-pages` 后，同实例先运行连续缓存调度，再运行块长 2、八块池的调度。10 个完整注意力层实际使用物理块。A 跨入非连续块 5，B 在第 3 步归还块 3、4，第 4 步 C 取得块 3、A 取得块 4。三请求两端的新增 ID、停止原因和逐步事件精确一致，第 6 步八块全部空闲。[实际输出、块表与复现命令](docs/tutorials/v0.7.0/01-paged-kv-cache.md#单卡跨块对照) · [对照断言](experiments/compare_schedule.py)
 
 ### v0.6.0 · 连续批调度（可发布）
 
 - 基线 `refs/heads/v0.5.0` 和开工时的 `refs/heads/main` 均为 `624dfde2c97b85751d4f4898d7f80804c3500139`，引擎与 UT 无差异。项目环境实测 30 项历史 CPU UT 全部通过。固定批次靠列表下标对应请求、输出和整批缓存行，新入口 `engine.scheduler(capacity)` 用请求 ID 跟踪输出，在步边界重新选择模型行。
-- [01 · 请求入队与状态转换](docs/tutorials/v0.6.0/01-request-state.md)（`d2ad0d5`）增加 FIFO、运行槽、逐步提交和可读取的完成结果。CPU 回归 32 项通过。
-- [02 · 解码中途接纳](docs/tutorials/v0.6.0/02-shared-decode.md)（`256c695`）给新请求独立 prefill，将已有请求的 KV、卷积与递推状态按成员组行并共享 decode。CPU 回归 34 项通过。
-- [03 · 完成退出与资源复用](docs/tutorials/v0.6.0/03-slot-reuse.md)（`3abbcc6`）在提交完成输出时释放该槽。CPU 中 B 在第 3 步以 EOS 5 结束，C 在第 4 步以空缓存进入槽 1，A 连续输出 `[2,1,2,1,2,1]`。[调度 UT](tests/unit/test_scheduler.py) 同时覆盖释放次数、失败重试、缓存内容与微型 GPT-2 的实际生成结果。
+- [01 · 请求入队与状态转换](docs/tutorials/v0.6.0/01-continuous-batching.md#问题二提交请求后谁决定它何时开始)（`d2ad0d5`）增加 FIFO、运行槽、逐步提交和可读取的完成结果。CPU 回归 32 项通过。
+- [02 · 解码中途接纳](docs/tutorials/v0.6.0/01-continuous-batching.md#问题四两条请求怎样共享一次解码)（`256c695`）给新请求独立 prefill，将已有请求的 KV、卷积与递推状态按成员组行并共享 decode。CPU 回归 34 项通过。
+- [03 · 完成退出与资源复用](docs/tutorials/v0.6.0/01-continuous-batching.md#问题五复用槽位会继承历史吗)（`3abbcc6`）在提交完成输出时释放该槽。CPU 中 B 在第 3 步以 EOS 5 结束，C 在第 4 步以空缓存进入槽 1，A 连续输出 `[2,1,2,1,2,1]`。[调度 UT](tests/unit/test_scheduler.py) 同时覆盖释放次数、失败重试、缓存内容与微型 GPT-2 的实际生成结果。
 - CPU 必验命令 `CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -v`。Windows / Python 3.12.10 和 Linux / Python 3.10.12 各通过 37 项（历史 30、新增 7），失败 0、跳过 0。
-- 103 空闲单张 H20 离线加载 Qwen3.6-35B-A3B 一次，1,026 个 BF16 参数张量和 3 个 FP32 buffer 均驻留在 cuda:0。无缓存 1/8 步历史对照通过。新增 `--compare-schedule` 逐请求对照调度结果，A/B/C 分别生成 6/2/2 个 ID，10 个 ID 全部相同，三条停止原因均为 length。B 使用两步额度固定结束时刻。第 3 步 A/B 实际共享一次双行 decode，C 等待；第 4 步 C 空缓存入槽，第 5 步 A/C 共享 decode。六个逻辑步实际执行八次 forward。固定输入、逐步输出、显存与复现命令见第三课。[真机断言](experiments/compare_schedule.py)
+- 103 空闲单张 H20 离线加载 Qwen3.6-35B-A3B 一次，1,026 个 BF16 参数张量和 3 个 FP32 buffer 均驻留在 cuda:0。无缓存 1/8 步历史对照通过。新增 `--compare-schedule` 逐请求对照调度结果，A/B/C 分别生成 6/2/2 个 ID，10 个 ID 全部相同，三条停止原因均为 length。B 使用两步额度固定结束时刻。第 3 步 A/B 实际共享一次双行 decode，C 等待；第 4 步 C 空缓存入槽，第 5 步 A/C 共享 decode。六个逻辑步实际执行八次 forward。固定输入、逐步输出、显存与复现命令见[单卡对照与历史结果](docs/tutorials/v0.6.0/01-continuous-batching.md#单卡对照与历史结果)。[真机断言](experiments/compare_schedule.py)
 
 ### v0.5.0 · 变长固定批处理（可发布）
 
 - 开工时 `refs/heads/v0.4.0` 与 `refs/heads/main` 均为 `c226b53750517a045b7a5e1bdbe767ad812d9fe6`，引擎与 UT 无差异。该提交保留了 `3a5f8fd` 之后七篇教程的修改。Windows / Python 3.12.10 项目环境先通过 24 项历史 CPU UT。
 - 实现与 UT 提交 `f6e2a3d`。新增 `Engine.generate_batch(prompts, max_new_tokens)`，固定行号，左填充 prefill，后续共用一次缓存 forward。形状检查覆盖批维、query 长度和词表维。CPU 脚本中两行的三步输出逐行等于单跑，模型调用由六次降为三次。[步骤 01 与核心代码](docs/tutorials/v0.5.0/01-fixed-batch.md)
-- 首步 EOS 用例中 A 的新增输出为 `[3]`、原因为 eos，B 为 `[2,2,2]`、原因为 length。两种行序均与单跑相同，全部结束后停止 forward。新增 6 项，Windows 和 Linux / Python 3.10.12 分别执行完整 30 项，各通过 30、失败 0、跳过 0。Linux 命令为 `CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -v`。[步骤 02 与复现命令](docs/tutorials/v0.5.0/02-row-stop.md) · [新增 UT](tests/unit/test_batch.py)
+- 首步 EOS 用例中 A 的新增输出为 `[3]`、原因为 eos，B 为 `[2,2,2]`、原因为 length。两种行序均与单跑相同，全部结束后停止 forward。新增 6 项，Windows 和 Linux / Python 3.10.12 分别执行完整 30 项，各通过 30、失败 0、跳过 0。Linux 命令为 `CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -v`。[逐行停止](docs/tutorials/v0.5.0/01-fixed-batch.md#问题五一行提前结束怎么办) · [复现命令](docs/tutorials/v0.5.0/01-fixed-batch.md#cpu-测试与单卡复现) · [新增 UT](tests/unit/test_batch.py)
 - 单 H20 在获准的空闲卡上离线加载 Qwen3.6-35B-A3B 一次。1,026 个 BF16 参数张量和 3 个 FP32 buffer 均驻留在 cuda:0。历史无缓存 1/8 步对照通过。新增缓存对照使用同一组 3-token 和 6-token 输入，各运行 1 步与 8 步，两行合计比较 18 个新增 ID，全部与逐条运行精确相等，停止原因均为 length。8 步合批实际输入形状为一次 2×6、七次 2×1，有效上下文由 (3,6) 增到 (10,13)。该对照阶段显存峰值 allocated/reserved 为 70,415,408,640 / 72,752,300,032 字节。[真实模型对照](experiments/compare_single.py)
 
 ### v0.4.0 · 单请求增量解码（分层验收通过，可发布）
 
 - 基线 `refs/heads/v0.3.0` 和本地 `refs/heads/main` 均为 `9ae7de51958c6fee97f456aac5eb32072c285f73`。生产代码与 UT 无差异。Linux / Python 3.10.12 在项目虚拟环境中禁用 CUDA，开工前复跑 18 项，通过 18 项。
-- [步骤 01 · 重算基线](docs/tutorials/v0.4.0/01-full-prefix.md)（`3bc76d6`）给请求轨迹添加可选的末行 logits 快照。`[1,2,1]` 输入生成三步，forward 长度为 `[3,4,5]`，新增 `[3,2,1]`，停止原因为 length。新增 1 项，完整回归 19 项通过。[重算 UT](tests/unit/test_recompute.py)
-- [步骤 02 · 增量解码](docs/tutorials/v0.4.0/02-incremental.md)（`bbaf606`）在请求局部持有模型缓存，prefill 后仅输入上次生成的 token。同一 CPU 用例长度为 `[3,1,1]`，有效上下文长度为 `[3,4,5]`。检查了完整 mask、绝对位置、EOS、零生成、请求隔离、句柄释放和真实微型 GPT-2 的逐元素 FP32 误差。[增量 UT](tests/unit/test_incremental.py)
+- [步骤 01 · 重算基线](docs/tutorials/v0.4.0/01-kv-cache-and-incremental-decoding.md#问题一重复算了什么)（`3bc76d6`）给请求轨迹添加可选的末行 logits 快照。`[1,2,1]` 输入生成三步，forward 长度为 `[3,4,5]`，新增 `[3,2,1]`，停止原因为 length。新增 1 项，完整回归 19 项通过。[重算 UT](tests/unit/test_recompute.py)
+- [步骤 02 · 增量解码](docs/tutorials/v0.4.0/01-kv-cache-and-incremental-decoding.md#问题三缓存怎样逐步更新)（`bbaf606`）在请求局部持有模型缓存，prefill 后仅输入上次生成的 token。同一 CPU 用例长度为 `[3,1,1]`，有效上下文长度为 `[3,4,5]`。检查了完整 mask、绝对位置、EOS、零生成、请求隔离、句柄释放和真实微型 GPT-2 的逐元素 FP32 误差。[增量 UT](tests/unit/test_incremental.py)
 - CPU 必验命令为 `CUDA_VISIBLE_DEVICES="" python -B -m unittest discover -s tests/unit -v`。18 项历史、5 项新增，共 23 项通过，失败 0，跳过 0。依赖为 NumPy 2.2.6、PyTorch 2.9.1、Transformers 5.3.0、tokenizers 0.22.2、Accelerate 1.14.0。
 - 103 单张 H20 离线加载 Qwen3.6-35B-A3B，26 分片合计 71,903,776,776 字节，1,026 个 BF16 参数张量与 3 个 FP32 buffer 在同一张卡。六 token 输入在关闭缓存时通过库端 1 步与 8 步回归。三 token 输入 `[760,1118,7810]` 首步两端都得到 3665，整行分数精确相同。第 2 步重算输入长度 4，增量输入 `[3665]`、位置 3、全 1 mask 长度 4，传入的 `Qwen3_5MoeDynamicCache` 长度 3。两端均选出 314，248,320 个 BF16 分数中有 199 个超出预定 `atol=0.25, rtol=0.02`，最大绝对差 0.5087890625（词表索引 23737）。该项触发首轮发布阻塞。[复现脚本](experiments/compare_single.py)
 
 - 复测在启动前空闲 102,023,102,464 字节的单 H20 上完成。三步新增 IDs 均为 `[3665,314,264]`。六 token 输入的 1 步通过，8 步两端均为 `[220,17,11,220,18,11,220,20]`。8 步的首个分数分歧同样在第 2 步，重算输入长 7，增量输入 `[220]`，位置 6，缓存长 6，双方选出 17，2,747 个分数超限，最大绝对差 0.6484375。两个失败用例各自让 Transformers 原生 `generate(use_cache=True)` 独立管理缓存，在首个分歧步，其整行原始 logits 与手写增量逐元素相等。具体产生偏差的层和算子尚未定位。8 步对照（含诊断）峰值 allocated/reserved 为 70,370,512,384 / 72,758,591,488 字节。
 
 - 按 vLLM `13148496` 的 GDN 算子等价测试分层复验。固定八位置输入，对照目标模型实际绑定的分块与递推函数，BF16 输出最大绝对差为 0.0000152587890625，最终状态最大绝对差为 0.0000002086163，均通过算子阈值 `rtol=0.06, atol=0.1`。新增 CPU 用例覆盖仅最终状态损坏的反例。完整 CPU UT 共 24 项通过，失败 0，跳过 0。
-- 单张 H20 上的 3、1、8 步请求共 12 步，手写增量的全部原始 logits 与同模型原生缓存逐元素相等，三路生成的 token ID 一致。跨路径 BF16 全词表旧阈值改为诊断，八步末步重算与缓存的最大绝对差 4.125，107,182 个分数超出旧阈值。发布判断采用算子输出和状态、同路径逐步分数、跨路径生成结果这三项。运行命令与结果见[增量教程](docs/tutorials/v0.4.0/02-incremental.md)。
+- 单张 H20 上的 3、1、8 步请求共 12 步，手写增量的全部原始 logits 与同模型原生缓存逐元素相等，三路生成的 token ID 一致。跨路径 BF16 全词表旧阈值改为诊断，八步末步重算与缓存的最大绝对差 4.125，107,182 个分数超出旧阈值。发布判断采用算子输出和状态、同路径逐步分数、跨路径生成结果这三项。运行命令与结果见[增量教程](docs/tutorials/v0.4.0/01-kv-cache-and-incremental-decoding.md#在单卡上复现)。
 
 ### v0.3.0 · 模型执行接口与权重映射（可发布）
 
 - 基线 `refs/heads/V0.2.0` 与本地 main 均为 `16d45d3`。先运行历史 11 项 UT，全部通过。
 - [步骤 01](docs/tutorials/v0.3.0/01-model-execution.md)（`6772d2b`）沿用 backend.forward，将批次封装、logits 形状检查与末位置提取收在执行边界。[新增 2 项 UT](tests/unit/test_execution.py) 通过。相同脚本下两版的长度停止、EOS 和超预算轨迹分别调用 1、2、0 次 forward。
-- [步骤 02](docs/tutorials/v0.3.0/02-weight-mapping.md)（`85f2662`）支持精确参数别名并严格检查库的加载报告。[新增 5 项权重 UT](tests/unit/test_weights.py) 通过，包括真实落盘的微型快照、缺失键、意外键、形状不匹配和目标名冲突。
+- [步骤 02](docs/tutorials/v0.3.0/01-model-execution.md#问题五权重名字不同怎么办)（`85f2662`）支持精确参数别名并严格检查库的加载报告。[新增 5 项权重 UT](tests/unit/test_weights.py) 通过，包括真实落盘的微型快照、缺失键、意外键、形状不匹配和目标名冲突。
 - Linux / Python 3.10.12 在禁用 CUDA 的环境运行 `python -B -m unittest discover -s tests/unit -v`。新增 7、历史 11，合计通过 18、失败 0、跳过 0。
 - 103 单张 H20、Qwen3.6-35B-A3B、BF16、窗口 14、同实例、无 cache。1 步两端均为 [220]，8 步两端均为 [220,17,11,220,18,11,220,20]，均以 length 停止。8 次 forward 的完整 IDs 及全 1 mask 精确一致，长度为 6 至 13。1026 个 BF16 参数张量与 3 个 FP32 buffer 均位于 cuda:0。加载峰值 allocated/reserved 为 70,214,746,112 / 70,269,272,064 字节，8 步为 70,904,138,752 / 72,752,300,032 字节。
 
