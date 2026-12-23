@@ -98,4 +98,4 @@ PY
 
 ---
 
-[上一课：19 首 token 延迟与吞吐](../v0.9.0/02-metrics.md) · [教程目录](../README.md) · [查看签收报告](../../acceptance/v1.0.0-signoff.md)
+[上一课：19 首 token 延迟与吞吐](../v0.9.0/01-service-and-metrics.md#问题四ttft-和-tokens-从哪些时间点计算) · [教程目录](../README.md) · [查看签收报告](../../acceptance/v1.0.0-signoff.md)

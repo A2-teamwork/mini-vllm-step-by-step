@@ -4,7 +4,7 @@
 
 从 `engine.generate("山水", 8)` 开始，跟着一条请求走到 HTTP 客户端。全套覆盖 **10 个版本、20 课和 1 篇单卡环境附录**。每课开头可直达关键源码和测试，页尾可继续下一课。
 
-**第一次读**：先在 CPU 上[跑出一个“清”](v0.1.0/01-single-request.md#自己运行这个例子再检查一次错误实现)，只需 Python 和 NumPy。想看多个请求怎样交替执行，直接读[第 09 课的六步事件表](v0.6.0/01-continuous-batching.md#六步时间线#三课共用的预期事件表)。已有实验日志，跳到[第 20 课复算指标](v1.0.0/01-independent-reproduction.md#从原始时间戳重算-ttft-和吞吐)。
+[第一次读](v0.1.0/01-single-request.md#自己运行这个例子再检查一次错误实现)，只需 Python 和 NumPy。想看多个请求怎样交替执行，直接读[第 09 课的六步事件表](v0.6.0/01-continuous-batching.md#六步时间线)。已有实验日志，跳到[第 20 课复算指标](v1.0.0/01-independent-reproduction.md#从原始时间戳重算-ttft-和吞吐)。
 
 ## 按版本学习
 
@@ -50,15 +50,15 @@
 | 现象或问题 | 先看哪里 | 实现入口 |
 |---|---|---|
 | 文本一样，为什么停止原因不同？ | [比较原始 ID、EOS 和额度](v0.2.0/01-request-budget.md#手算边界与停止原因) | [Engine._generate_ids](../../mini_vllm/engine.py#L97) |
-| 加载失败，怎么区分键名和形状错误？ | [五种快照的预期结果](v0.3.0/01-model-execution.md#问题五权重名字不同怎么办#在-cpu-上检验五种快照) | [load_weights](../../mini_vllm/weights.py#L33) |
-| 明明只输入一个 token，为什么 mask 有四位？ | [区分新 query 与可见历史](v0.4.0/01-kv-cache-and-incremental-decoding.md#问题三缓存怎样逐步更新#送入一个-token为什么-mask-仍有四位) | [forward_cached](../../mini_vllm/transformers_backend.py#L48) |
-| 选词相同，GDN 状态或 BF16 分数却有偏差？ | [分开验证算子、缓存与重算](v0.4.0/01-kv-cache-and-incremental-decoding.md#问题三缓存怎样逐步更新#为什么分三层验证) | [compare_cached](../../experiments/compare_single.py#L110) |
-| 交换长短请求的顺序后，输出跟错了行？ | [用两组断言检查行归属](v0.5.0/01-fixed-batch.md#问题五一行提前结束怎么办#两个能发现输出串行的断言) | [Engine._generate_batch_ids](../../mini_vllm/engine.py#L55) |
-| 一个调度步为什么会调用两次模型？ | [第 2 步先处理 B，再处理 A](v0.6.0/01-continuous-batching.md#六步时间线#三课共用的预期事件表) | [Scheduler._step](../../mini_vllm/scheduler.py#L130) |
-| C 复用了 B 的块，能读到旧数据吗？ | [按请求、按层检查有效长度](v0.7.0/01-paged-kv-cache.md#怎样算出物理地址#复用旧块时谁定义可读范围) | [PagedKV.read](../../mini_vllm/paged_kv.py#L57) |
-| 有空槽却不能入场，是该等待还是拒绝？ | [用块长和生成额度算容量](v0.7.0/01-paged-kv-cache.md#对照源码模型怎样使用块表#缺块时分清这一轮装不下和整个池装不下) | [Scheduler._budget](../../mini_vllm/scheduler.py#L62) |
-| 取消后为什么还能读到已提交的结果？ | [先看提交时序](v0.8.0/01-token-stream-and-cancel.md#问题五为什么事件顺序要由提交锁决定#两种时序的可见结果)，再看[服务缓冲](v0.9.0/01-service-and-metrics.md#问题一http-服务到底包住了什么#http-契约与新增代码) | [Service.next_event](../../mini_vllm/service.py#L19) |
-| 请求没返回 token，TTFT 算零吗？ | [没有首个 token 就没有 TTFT 样本](v0.9.0/01-service-and-metrics.md#问题四ttft-和-tokens-从哪些时间点计算#在调用链上放置三个时间点) | [Metrics.report](../../experiments/benchmark_service.py#L40) |
+| 加载失败，怎么区分键名和形状错误？ | [五种快照的预期结果](v0.3.0/01-model-execution.md#问题五权重名字不同怎么办) | [load_weights](../../mini_vllm/weights.py#L33) |
+| 明明只输入一个 token，为什么 mask 有四位？ | [区分新 query 与可见历史](v0.4.0/01-kv-cache-and-incremental-decoding.md#送入一个-token为什么-mask-仍有四位) | [forward_cached](../../mini_vllm/transformers_backend.py#L48) |
+| 选词相同，GDN 状态或 BF16 分数却有偏差？ | [分开验证算子、缓存与重算](v0.4.0/01-kv-cache-and-incremental-decoding.md#为什么分三层验证) | [compare_cached](../../experiments/compare_single.py#L110) |
+| 交换长短请求的顺序后，输出跟错了行？ | [用两组断言检查行归属](v0.5.0/01-fixed-batch.md#问题五一行提前结束怎么办) | [Engine._generate_batch_ids](../../mini_vllm/engine.py#L55) |
+| 一个调度步为什么会调用两次模型？ | [第 2 步先处理 B，再处理 A](v0.6.0/01-continuous-batching.md#六步时间线) | [Scheduler._step](../../mini_vllm/scheduler.py#L130) |
+| C 复用了 B 的块，能读到旧数据吗？ | [按请求、按层检查有效长度](v0.7.0/01-paged-kv-cache.md#第-4-步旧块复用后c-能读到什么) | [PagedKV.read](../../mini_vllm/paged_kv.py#L57) |
+| 有空槽却不能入场，是该等待还是拒绝？ | [用块长和生成额度算容量](v0.7.0/01-paged-kv-cache.md#有空槽和空块为什么还要排队) | [Scheduler._budget](../../mini_vllm/scheduler.py#L62) |
+| 取消后为什么还能读到已提交的结果？ | [先看提交时序](v0.8.0/01-token-stream-and-cancel.md#一个具体的竞争表)，再看[服务缓冲](v0.9.0/01-service-and-metrics.md#问题一http-服务到底包住了什么) | [Service.next_event](../../mini_vllm/service.py#L19) |
+| 请求没返回 token，TTFT 算零吗？ | [没有首个 token 就没有 TTFT 样本](v0.9.0/01-service-and-metrics.md#问题四ttft-和-tokens-从哪些时间点计算) | [Metrics.report](../../experiments/benchmark_service.py#L40) |
 
 ## 运行测试
 
